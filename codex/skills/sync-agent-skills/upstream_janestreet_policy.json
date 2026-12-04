@@ -1,0 +1,9 @@
+{
+  "repo": "janestreet/agent_skills",
+  "ref": "master",
+  "path": ".",
+  "protected_skills": [
+    "socratic-tutor"
+  ],
+  "mirror_to_claude": true
+}

@@ -99,7 +99,10 @@ def _clone_upstream_source(repo: str, ref: str, upstream_path: str, temp_root: P
 
     try:
         _run(clone_cmd)
-        _run(["git", "-C", str(repo_dir), "sparse-checkout", "set", upstream_path])
+        if upstream_path in {".", ""}:
+            _run(["git", "-C", str(repo_dir), "sparse-checkout", "disable"])
+        else:
+            _run(["git", "-C", str(repo_dir), "sparse-checkout", "set", upstream_path])
         _run(["git", "-C", str(repo_dir), "checkout", ref])
     except SyncError:
         if repo_dir.exists():

@@ -182,6 +182,17 @@ python scripts/sync_upstream_skills.py \
 
 This replaces `codex/skills/oracle` from upstream and mirrors the changed Oracle skill into `claude/skills/oracle`. Afterward, reapply the local GPT-6 Astra + Pro browser defaults, validate both skill copies, and re-check the Oracle awaiter agents and global instructions (Codex, Claude, and Antigravity `rules/oracle-workflow.md`) for drift.
 
+## Workflow D: Jane Street Agent Skills Upstream Drift Check
+
+`socratic-tutor` is vendored verbatim from `janestreet/agent_skills:socratic-tutor` with bundled MIT `LICENSE` and `UPSTREAM.md` provenance, so it is marked protected in `upstream_janestreet_policy.json` to preserve those extra provenance files during drift checks.
+
+```bash
+python scripts/sync_upstream_skills.py \
+  --repo-root ~/pro/botfiles \
+  --policy upstream_janestreet_policy.json \
+  status
+```
+
 ## Post-Sync Checks
 
 After apply:
