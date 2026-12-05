@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rename Active Threads"
+  short_description: "Refresh recent session titles for this agent"
+  default_prompt: "Use $rename-active-threads to update all recently active session titles for this agent product now."

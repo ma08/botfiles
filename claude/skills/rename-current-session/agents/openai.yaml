@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rename Current Session"
+  short_description: "Update this session's title to latest status"
+  default_prompt: "Use $rename-current-session to update the current session's title to match our naming convention and latest status."

@@ -67,10 +67,10 @@ repeat with `--sync-github-issue`.
 3. Read the resolved `status.md` first. Treat task metadata and the local status recap as the source of truth.
 4. Use only a short transcript tail as fallback for the final pre-interruption context or when the status file is stale. Do not read the full transcript by default.
 5. Adopt the task into the current session by running `sync_task_metadata.py` against the resolved status file. This should make later `get-task-details` and `save-task-status` calls point at the resumed task.
-6. Rename the calling session after adoption when a supported interface is available:
-   - Inside Codex Desktop (`codex_app.set_thread_title` available): rename the calling thread without `threadId` using `<Tracker Human ID>: <Tracker Title>`, or `[no ticker]: <clear natural-language title>` when no tracker exists. Do not edit Codex SQLite/JSONL state or ask for a UI refresh.
-   - Inside Antigravity (`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CONVERSATION_ID` set): run `antigravity-conversation rename --title "<Tracker Human ID>: <Tracker Title>"` (or `[no ticker]: <clear natural-language title>`).
-   - Otherwise skip the rename instead of emulating it.
+6. Rename the calling session after adoption using the shared three-part format `<Tracker Human ID> · <2-4 word stable domain> · <current status>` (or `[no ticker] · <2-4 word stable domain> · <current status>` when no tracker exists), preserving any existing leading ASCII-hyphen visual divider (and enforcing `------- ZON-155` for `ZON-155`):
+   - Inside Codex Desktop (`codex_app.set_thread_title` available): rename the calling thread without `threadId`. Do not edit Codex SQLite/JSONL state or ask for a UI refresh.
+   - Inside Antigravity (`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CONVERSATION_ID` set): run `antigravity-conversation rename --title "<new title>"`.
+   - Otherwise inspect whether the active product supports native self-rename; if not, print a copy-pasteable title (plus `/rename <new title>` in Claude Code) or skip without editing internal session files. Use `$rename-current-session` for later status updates.
 7. If the resolved task home lives in another repo, treat that workspace path as canonical before making code changes. Do not create a duplicate task folder unless the user explicitly wants a forked task history.
 8. After adoption, update the status file with a brief takeover note, refreshed current state, and the next planned step.
 9. If no tracked task home exists, fall back to `start-new-task` instead of fabricating resume context.
