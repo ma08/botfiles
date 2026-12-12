@@ -17,7 +17,7 @@ source "$BOTFILES_ROOT/shell/20-ssh-workflows.sh"
 usage() {
   cat <<'EOF'
 Usage:
-  start-zellij-session-for-task [--backend codex|claude|bedccy] [--target here|ml|arya|agent] [--project-root <path>] [--session-name <name>] [--tab-name <name>] [--codex-app-notify] [--no-codex-app-notify] [--dry-run] <linear-url|linear-id|github-issue-url|task description>
+  start-zellij-session-for-task [--backend codex|claude|bedccy] [--target here|cpu|gpu|mac|ml] [--project-root <path>] [--session-name <name>] [--tab-name <name>] [--codex-app-notify] [--no-codex-app-notify] [--dry-run] <linear-url|linear-id|github-issue-url|task description>
 
 Starts a detached zellij session, launches the selected coding agent as the
 session's default shell, and seeds the child session with the initial prompt:
@@ -28,7 +28,7 @@ Notes:
   - `--backend claude` launches `claude --dangerously-skip-permissions`.
   - `--backend bedccy` launches Bedrock Claude with skipped permissions.
   - Default target is `here` (the current machine).
-  - Remote targets reuse the same host selection defaults as `work-ml`, `work-arya`, and `work-agent`.
+  - Remote targets reuse the same host selection defaults as `work-cpu`, `work-gpu`, `work-mac`, and `work-ml`.
   - Codex uses raw vanilla `codex` by default.
   - Pass `--codex-app-notify` only when intentionally testing the paused app-server notification path.
 EOF
@@ -93,7 +93,7 @@ build_cd_command() {
   fi
 
   if [[ "$path" == "$HOME/"* ]]; then
-    printf 'cd "${HOME}/%s"' "${path#"$HOME/"}"
+    printf 'cd "${HOME}"/%q' "${path#"$HOME/"}"
     return 0
   fi
 
@@ -386,7 +386,7 @@ remote_path_exists() {
   local path="$2"
 
   ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" \
-    "test -d $(printf %q "$path")"
+    "$(build_cd_command "$path") >/dev/null"
 }
 
 build_zellij_link() {
@@ -423,14 +423,8 @@ resolve_target_host() {
     here|local|current)
       printf 'local\n'
       ;;
-    ml)
-      _bot_ssh_pick_reachable_host "$BOT_ML_HOST_PRIMARY" "$BOT_ML_HOST_FALLBACK"
-      ;;
-    arya)
-      _bot_ssh_pick_reachable_host "$BOT_ARYA_HOST"
-      ;;
-    agent)
-      _bot_ssh_pick_reachable_host "$BOT_AGENT_HOST_PRIMARY" "$BOT_AGENT_HOST_FALLBACK"
+    cpu|gpu|mac|ml)
+      _bot_work_target "$target"
       ;;
     *)
       return 1
@@ -446,14 +440,8 @@ attach_hint_for_target() {
     here|local|current)
       printf 'zellij attach %s\n' "$session_name"
       ;;
-    ml)
-      printf 'work-ml %s\n' "$session_name"
-      ;;
-    arya)
-      printf 'work-arya %s\n' "$session_name"
-      ;;
-    agent)
-      printf 'work-agent %s\n' "$session_name"
+    cpu|gpu|mac|ml)
+      printf 'work-%s %s\n' "$target" "$session_name"
       ;;
     *)
       printf 'zellij attach %s\n' "$session_name"
@@ -583,6 +571,16 @@ else
   tab_name="$session_name"
 fi
 
+# The resolver may return the physical path behind a work machine's symlink.
+# Only substitute a home-relative checkout after verifying directory identity.
+if [[ "$canonical_project_root" != "$HOME/"* ]]; then
+  for candidate in "$project_root" "$HOME/pro/${canonical_project_root##*/}"; do
+    if [[ "$candidate" == "$HOME/"* && "$candidate" != */../* && "$candidate" -ef "$canonical_project_root" ]]; then
+      canonical_project_root="$candidate"
+      break
+    fi
+  done
+fi
 initial_prompt="\$start-new-task $description"
 bootstrap_script="$(build_bootstrap_script "$canonical_project_root" "$session_name" "$initial_prompt" "$backend" "$codex_app_notify")"
 launch_script="$(build_launch_script "$session_name" "$tab_name" "$bootstrap_script" "$python_cmd" "$backend")"

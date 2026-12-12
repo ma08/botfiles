@@ -583,7 +583,8 @@ run_picker() {
   local refresh_bind
   local header
   local color_flag=0
-  local -a theme_args=()
+  # macOS Bash 3.2 treats an empty array as unset under nounset.
+  local -a theme_args=(--no-ansi)
 
   change_bind="change:reload(${SCRIPT_PATH} candidates --query {q})+first"
   refresh_bind="ctrl-r:reload(${SCRIPT_PATH} candidates --query {q})+first"
