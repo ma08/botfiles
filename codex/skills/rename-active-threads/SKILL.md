@@ -28,7 +28,7 @@ Use this naming convention:
 - Use a human-facing Linear ID or GitHub issue reference; never use raw tracker UUIDs.
 - Use `[no ticker]` when no tracker exists.
 - Treat a leading run of ASCII hyphens before the tracker as a user-managed visual-divider prefix. Strip it only while parsing and comparing the three-part base title, then reattach the exact captured prefix on every rename. Never shorten, lengthen, remove, or relocate an existing generic prefix.
-- For a confidently identified orchestrator, umbrella, parent, bucket, index, or group-overview session that has no existing prefix, add the default prefix `------ ` only when no other session in the same confirmed group already has a visual-divider prefix. This divider addition is allowed even when the base title has no material status change.
+- For a confidently identified orchestration, umbrella, parent, bucket, index, or group-overview session focused on overall management of a domain or workstream and likely to organize or manage multiple sessions in the sidebar, add the default prefix `--- ` (three ASCII hyphens followed by a space) when it has no existing prefix and no other session in the same confirmed group (within the active product's inventory) already has a visual-divider prefix. This divider addition is allowed even when the base title has no material status change.
 - Apply one deliberate override: every session associated with `ZON-155` must begin with exactly `------- ZON-155`, followed by the normal ` · <stable domain> · <current status>` suffix. Normalize any other number of leading hyphens to exactly seven. Enforce this prefix even when no material status change occurred.
 - Keep the stable domain to roughly 2 to 4 words. Preserve an existing compliant middle segment unless it is clearly inaccurate.
 - Keep current status to roughly 2 to 5 words. Change it only after a material state change, not for stylistic rephrasing.
@@ -38,12 +38,12 @@ Use this naming convention:
 
 1. Capture any existing leading hyphen prefix before parsing the tracker. Preserve the captured prefix verbatim unless the session is associated with `ZON-155`.
 2. Mark an unprefixed candidate as a parent/group session only with strong evidence from its read, such as:
-   - the task explicitly calls itself a root, umbrella, orchestrator, parent, bucket, index, coordination, or overview thread;
+   - the task explicitly calls itself a root, umbrella, orchestrator, parent, bucket, index, coordination, or overview thread, or an overall-management ticket likely to manage or organize multiple sessions around it in the sidebar;
    - it creates, dispatches, or coordinates one or more dedicated child issues or threads while retaining umbrella scope; or
    - its durable purpose is to organize multiple sibling workstreams rather than complete one leaf deliverable.
 3. Do not infer parent status from a broad tracker, a long-running task, a matching keyword, or pinned position alone.
 4. Confirm group membership from explicit parent/child references, tracker relationships, task metadata, or direct cross-thread links. Shared title words alone are insufficient.
-5. Before adding `------ `, inspect the complete readable inventory for an already-prefixed member of that confirmed group. If one exists, leave the candidate unprefixed. Never move a prefix from one group member to another.
+5. Before adding `--- `, inspect the complete readable inventory for an already-prefixed member of that confirmed group. If one exists, leave the candidate unprefixed. Never move a prefix from one group member to another.
 6. If multiple group members are already prefixed, preserve them all. Do not deduplicate user-arranged dividers.
 7. If parent status or group membership is uncertain, preserve the current prefix state and make no divider-only change.
 
@@ -51,7 +51,7 @@ Examples:
 
 - `------ ZON-196 · Client administration · Completed` keeps six hyphens through later status renames.
 - `----- ZON-304 · Immigration case · Awaiting role decision` keeps five hyphens; generic prefixes are not normalized.
-- An unprefixed confirmed umbrella thread receives `------ ` only when its group has no prefixed peer.
+- An unprefixed confirmed orchestration or umbrella thread receives `--- ` (for example `--- ZON-494 · Mac AGY Personal OS · Active`) when its group in the active sidebar has no prefixed peer.
 - Any `ZON-155` session uses exactly `------- ` regardless of its previous hyphen count.
 
 ## Active-Product Routing

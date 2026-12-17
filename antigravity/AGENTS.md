@@ -11,6 +11,8 @@ These are user-level instructions for Google Antigravity shared across projects 
 - Keep every single Antigravity rule file strictly under 24,000 bytes so Antigravity never truncates it silently.
 - If a preference changes a skill's behavior or workflow, edit the canonical copy in `~/pro/botfiles/codex/skills/` (which Antigravity loads through `~/.gemini/config/skills.json` -> `botfiles-skills`) and mirror to `~/pro/botfiles/claude/skills/` when a Claude counterpart exists.
 - If a preference is only for one repo, one task, or a temporary session, keep it in local project instructions or task notes instead of global botfiles.
+- Treat leading ASCII-hyphen runs on session and thread titles as user-managed visual dividers. Preserve the exact existing generic prefix across renames. For a confidently identified unprefixed orchestration, umbrella, parent, bucket, or group-overview ticket (an overall-management session likely to manage multiple sessions around it in the sidebar), add the default `--- ` prefix only when no confirmed peer in that group within the active product is already prefixed; never remove, move, normalize, or deduplicate generic dividers automatically.
+- Session and thread titles associated with ZON-155 are a deliberate visual-divider exception: begin them with exactly `------- ZON-155`, then retain the normal ` · stable domain · current status` suffix.
 
 ## Partner Mindset and Human Writing Style
 

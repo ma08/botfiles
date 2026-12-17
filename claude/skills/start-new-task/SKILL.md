@@ -82,7 +82,7 @@ Skip this step only when:
 - or Linear creation is blocked and degraded local-only mode is the only viable path.
 
 ### Step 2B: Set the Calling Session Title
-Use the shared three-part format `<Tracker Human ID> · <2-4 word stable domain> · <current status>` (for example `Planning`, or `[no ticker] · <2-4 word stable domain> · Planning` when no tracker exists), preserving any existing leading ASCII-hyphen visual divider (and enforcing `------- ZON-155` for `ZON-155`):
+Use the shared three-part format `<Tracker Human ID> · <2-4 word stable domain> · <current status>` (for example `Planning`, or `[no ticker] · <2-4 word stable domain> · Planning` when no tracker exists). Preserve any existing leading ASCII-hyphen visual divider verbatim, add the default `--- ` prefix for any unprefixed orchestration, umbrella, or overall-management ticket likely to manage multiple sessions in the sidebar (unless a confirmed sibling in the active product already has a divider), and enforce `------- ZON-155` for `ZON-155`:
 - **Codex Desktop** (`codex_app.set_thread_title` is available):
   1. Rename the calling thread after tracker context is resolved; omit `threadId`.
   2. Do not edit Codex SQLite/JSONL state or ask the user to refresh the UI.
