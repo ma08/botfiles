@@ -39,13 +39,12 @@ These are user-level instructions for Google Antigravity shared across projects 
 
 ## Manual Linear Workflow Policy
 
-- For manual coding-agent sessions outside Symphony automation, use this shared Linear workflow policy unless the repo or task has an explicit local override:
-- `Review` is the default handoff state when implementation is ready for human review. Move the issue to `Review` and leave a reviewer-facing comment covering what changed, what was verified, and any open risks, questions, or asks.
-- Do not move directly from active implementation to `Done` just because the agent believes work is finished. `Done` is reserved for explicit final acceptance (human approval, merge completion, or another clear completion signal).
-- Use `Needs Input` when progress is blocked on an external decision, missing information, or another party's response, and state in the comment what is missing, who owns it, and what resumes once answered.
-- Use `Rework` when review feedback, failed validation, or another concrete signal requires another implementation pass by the agent.
-- Use `Merging` only after the work is effectively approved and only landing/merging or release housekeeping remains.
-- If a Linear workspace lacks one of these states, use the nearest equivalent and note the mismatch in the comment.
+- Read live issue state, labels and the latest session reference before acting. One worker owns progress updates per issue. Update at meaningful transitions within the task's authority. For read-only work, propose edits only. Do not assume an orchestration service is running.
+- Use five open states where supported. `Backlog` is uncommitted. `Todo` is committed but pending. `In Progress` covers active work, revisions, validation and approved landing work. Feedback requiring changes returns to `In Progress`.
+- `Waiting` means work is blocked on a dependency, response or decision. Record the owner, exact ask and what resumes. Resume `In Progress` when work restarts.
+- `Review` requires a validated deliverable and an explicit acceptance request. Identify the reviewer, link the result, and summarize verification, risks and the exact decision. Do not park an ordinary progress update here. Respect outbound draft and approval rules for comments.
+- Use `Done` only after explicit acceptance or verified completion under pre-agreed objective criteria that allow closure. Preserve required human sign-off. Keep canceled and duplicate outcomes distinct. For other workflows use the nearest equivalent and report mismatches.
+- Focus is independent of progress. On teams using the Focus view, read the private mappings in `~/.config/linear-focus/policy.txt` before editing attention or personal-action labels. Preserve unrelated labels with individual add/remove operations and verify after edits. Never promote your own work or infer attention from status, priority or session activity.
 
 ## Paths and Machine Topology
 
