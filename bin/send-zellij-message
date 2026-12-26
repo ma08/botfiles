@@ -28,6 +28,8 @@ CODEX_SECONDARY_ENTER_THRESHOLD_CHARS = 1024
 CODEX_SECONDARY_ENTER_DELAY_SECONDS = 1.0
 DELIVERY_VERIFY_TIMEOUT_SECONDS = 10.0
 DELIVERY_VERIFY_POLL_SECONDS = 0.5
+STAGING_VERIFY_TIMEOUT_SECONDS = 3.0
+STAGING_VERIFY_POLL_SECONDS = 0.25
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SEPARATOR_RE = re.compile(r"^[\s─━-]{3,}$")
 
@@ -433,12 +435,58 @@ def inspect_composer(
     return ComposerInspection("unsupported", f"unsupported coding agent: {agent}")
 
 
+def wait_for_staging(session_name: str, pane: AgentPane, message: str) -> tuple[str, dict]:
+    """Read the same pane until its paste is rendered; never paste or submit here."""
+    deadline = time.monotonic() + STAGING_VERIFY_TIMEOUT_SECONDS
+    attempts = 0
+    while True:
+        attempts += 1
+        screen, error = dump_agent_screen(session_name, pane.pane_id, full=True)
+        inspection = inspect_composer(pane.agent, screen) if not error else None
+        visible = not error and message_visible(screen, message)
+        # Claude exposes the complete composer. Exclude historical copies and
+        # extra mixed input. Codex's existing parser exposes one rendered line;
+        # retain its existing full-screen multiline visibility check here.
+        composer_matches = bool(
+            inspection
+            and inspection.state == "nonempty"
+            and visible
+            and (
+                pane.agent != "claude"
+                or compact_text(inspection.composer_text) == compact_text(message)
+            )
+        )
+        observation = {
+            "attempts": attempts,
+            "last_composer_state": inspection.state if inspection else "unavailable",
+            "last_read_error": error or None,
+            "payload_visible": bool(visible),
+            "verified": composer_matches,
+        }
+        if composer_matches or time.monotonic() >= deadline:
+            return screen, observation
+        time.sleep(STAGING_VERIFY_POLL_SECONDS)
+
+
 def screen_identifies_agent(agent: str, screen: str) -> bool:
     plain = strip_ansi(screen)
     if agent == "claude":
         composer = _claude_composer(screen)
+        # Recent Claude versions omit the token counter once an idle turn
+        # settles. Their permission footer remains below the input box even
+        # when a wrapped launcher hides the process identity.
+        footer = next((line for line in reversed(plain.splitlines()) if line.strip()), "")
+        has_permission_footer = bool(
+            re.fullmatch(
+                r"\s*-- INSERT --\s+⏵⏵ bypass permissions on"
+                r"(?: \(shift\+tab to cycle\))?"
+                r"(?: · /tasks to see subagents)?(?: · ← for agents)?\s*",
+                footer,
+            )
+        )
         has_active_composer = (
-            composer.state in {"empty", "nonempty"} and "tokens" in plain
+            composer.state in {"empty", "nonempty"}
+            and ("tokens" in plain or has_permission_footer)
         )
         return "Claude Code" in plain or has_active_composer
     if agent == "codex":
@@ -875,24 +923,15 @@ def main() -> int:
         return 4
     payload["executed"] = True
 
-    staged_screen, stage_error = dump_agent_screen(
-        session_name, pane.pane_id, full=True
-    )
-    staged_inspection = (
-        inspect_composer(pane.agent, staged_screen) if not stage_error else None
-    )
-    if (
-        stage_error
-        or not staged_inspection
-        or staged_inspection.state != "nonempty"
-        or not message_visible(staged_screen, args.text)
-    ):
+    staged_screen, staging_observation = wait_for_staging(session_name, pane, args.text)
+    payload["staging_observation"] = staging_observation
+    if not staging_observation["verified"]:
         payload["phases"]["text_staging"] = "unverified"
         payload["outcome"] = "unverified"
         payload["actionable_receipt"] = (
             "The helper wrote only into a composer that passed preflight, but could not verify "
-            "the staged payload. It did not send Enter. Inspect the disposable or target lane "
-            "manually before taking further action."
+            "the staged payload after bounded readback. It did not send Enter. Inspect the "
+            "exact pane and use the cross-session-message recovery procedure."
         )
         emit_payload(payload, as_json=args.json)
         return 4

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Create Companion Session"
+  short_description: "Create a linked session in another agent harness"
+  default_prompt: "Use $create-companion-session to create a linked companion for this task in the other agent harness."

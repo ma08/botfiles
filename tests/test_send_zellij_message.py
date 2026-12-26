@@ -99,6 +99,32 @@ def session() -> object:
 
 
 class ComposerClassificationTests(unittest.TestCase):
+    def test_idle_claude_without_header_or_token_counter_is_identified(self) -> None:
+        screen = (
+            "Completed response\n───────────────────────\n❯\u00a0\n"
+            "───────────────────────\nproject [Fable 5.1]\n"
+            "  -- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents\n"
+        )
+        self.assertTrue(MODULE.screen_identifies_agent("claude", screen))
+        self.assertEqual(MODULE.inspect_composer("claude", screen).state, "empty")
+        drafted = screen.replace("❯\u00a0\n", "❯\u00a0existing draft\n")
+        self.assertTrue(MODULE.screen_identifies_agent("claude", drafted))
+        self.assertEqual(MODULE.inspect_composer("claude", drafted).state, "nonempty")
+        self.assertFalse(MODULE.screen_identifies_agent("claude", screen + "$ "))
+        self.assertFalse(MODULE.screen_identifies_agent("claude", screen.rstrip() + "$ "))
+        tasks_footer = screen.replace(" · ← for agents", " · /tasks to see subagents · ← for agents")
+        self.assertTrue(MODULE.screen_identifies_agent("claude", tasks_footer))
+        self.assertFalse(MODULE.screen_identifies_agent("claude", tasks_footer + "$ "))
+
+    def test_claude_permission_text_alone_does_not_identify_a_shell(self) -> None:
+        footer = "-- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+        self.assertFalse(MODULE.screen_identifies_agent("claude", "$ " + footer))
+        screen = (
+            footer + "ordinary output\n" * 6
+            + "───────────────────────\n❯\u00a0\n───────────────────────\n"
+        )
+        self.assertFalse(MODULE.screen_identifies_agent("claude", screen))
+
     def test_claude_empty_composer_is_safe(self) -> None:
         result = MODULE.inspect_composer("claude", CLAUDE_EMPTY)
         self.assertEqual(result.state, "empty")
@@ -650,6 +676,7 @@ class FailClosedExecutionTests(unittest.TestCase):
 
         output = io.StringIO()
         with (
+            mock.patch.object(MODULE, "STAGING_VERIFY_TIMEOUT_SECONDS", 0),
             mock.patch.object(MODULE, "parse_args", return_value=args()),
             mock.patch.object(MODULE, "resolve_target", return_value=resolution()),
             mock.patch.object(MODULE, "inspect_session_target", return_value=session()),
@@ -774,6 +801,63 @@ class FailClosedExecutionTests(unittest.TestCase):
         self.assertEqual(return_code, 4)
         self.assertEqual(receipt["outcome"], "unverified")
         self.assertFalse(receipt["delivered"])
+
+
+class StagingReadbackTests(unittest.TestCase):
+    def test_delayed_or_transient_read_stages_once_and_submits_once(self) -> None:
+        pane = MODULE.AgentPane("terminal_7", "claude", "Tab #1", "claude", "node")
+        staged = CLAUDE_NONEMPTY.replace("commit the task scaffold", "new bounded instruction")
+        partial = CLAUDE_NONEMPTY.replace("commit the task scaffold", "new bounded")
+        busy = "Claude Code\nnew bounded instruction\nWorking… esc to interrupt\n"
+        for delayed in [[(CLAUDE_EMPTY, "")], [(partial, "")], [("", "transient dump failure")]]:
+            with self.subTest(delayed=delayed):
+                screens = iter([(CLAUDE_EMPTY, ""), *delayed, (staged, ""), (busy, ""), (busy, "")])
+                commands = []
+                output = io.StringIO()
+                with (
+                    mock.patch.object(MODULE, "parse_args", return_value=args()),
+                    mock.patch.object(MODULE, "resolve_target", return_value=resolution()),
+                    mock.patch.object(MODULE, "inspect_session_target", return_value=session()),
+                    mock.patch.object(MODULE, "resolve_agent_pane", return_value=(pane, "")),
+                    mock.patch.object(MODULE, "dump_agent_screen", side_effect=lambda *_a, **_k: next(screens)),
+                    mock.patch.object(MODULE, "run_local_command", side_effect=lambda command, **_k: (commands.append(command) or (0, "", ""))),
+                    mock.patch.object(MODULE.time, "sleep"),
+                    redirect_stdout(output),
+                ):
+                    code = MODULE.main()
+                receipt = json.loads(output.getvalue())
+                self.assertEqual(code, 0)
+                self.assertTrue(receipt["delivered"])
+                self.assertEqual(receipt["staging_observation"]["attempts"], 2)
+                self.assertEqual([command[-1] for command in commands], ["new bounded instruction", "13"])
+                self.assertTrue(all("terminal_7" in command for command in commands))
+
+    def test_persistent_empty_wrong_or_history_only_input_never_submits(self) -> None:
+        pane = MODULE.AgentPane("terminal_7", "claude", "Tab #1", "claude", "node")
+        historical = "Earlier turn: new bounded instruction\n" + CLAUDE_NONEMPTY
+        mixed = CLAUDE_NONEMPTY.replace("commit the task scaffold", "new bounded instruction plus unrelated text")
+        for screen in [CLAUDE_EMPTY, CLAUDE_NONEMPTY, historical, mixed]:
+            with self.subTest(screen=screen):
+                screens = iter([(CLAUDE_EMPTY, ""), (screen, "")])
+                commands = []
+                output = io.StringIO()
+                with (
+                    mock.patch.object(MODULE, "STAGING_VERIFY_TIMEOUT_SECONDS", 0),
+                    mock.patch.object(MODULE, "parse_args", return_value=args()),
+                    mock.patch.object(MODULE, "resolve_target", return_value=resolution()),
+                    mock.patch.object(MODULE, "inspect_session_target", return_value=session()),
+                    mock.patch.object(MODULE, "resolve_agent_pane", return_value=(pane, "")),
+                    mock.patch.object(MODULE, "dump_agent_screen", side_effect=lambda *_a, **_k: next(screens)),
+                    mock.patch.object(MODULE, "run_local_command", side_effect=lambda command, **_k: (commands.append(command) or (0, "", ""))),
+                    redirect_stdout(output),
+                ):
+                    code = MODULE.main()
+                receipt = json.loads(output.getvalue())
+                self.assertEqual(code, 4)
+                self.assertFalse(receipt["delivered"])
+                self.assertEqual(receipt["phases"]["submit_action"], "not_requested")
+                self.assertFalse(receipt["staging_observation"]["verified"])
+                self.assertEqual([command[-1] for command in commands], ["new bounded instruction"])
 
 
 if __name__ == "__main__":

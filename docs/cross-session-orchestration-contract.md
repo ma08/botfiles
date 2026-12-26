@@ -124,18 +124,21 @@ sessions:
 - `--submit enter` is explicit
 - preview resolves one supported Claude Code or Codex pane and performs a
   read-only composer preflight
-- execution is allowed when that composer is visibly empty. Claude Code
-  autocomplete is the only exception, requires explicit
-  `--replace-claude-suggestion`, and begins as `preview_probe_required` when
-  visible suggestion text leaves the cursor at the empty-prompt position.
-  Execution sends a non-text end-of-line cursor probe. A real buffered draft
-  moves the cursor, is restored without changing text, and is blocked before
-  any text write or Enter. Only a stable empty buffer behind autocomplete may
-  proceed. Busy, ambiguous, interactive, or unsupported states fail closed
+- the helper writes into an empty composer or a Claude suggestion verified by
+  its `--replace-claude-suggestion` cursor probe. Callers use that flag without
+  human confirmation. A real draft still blocks the helper's write, but is
+  recoverable under the owner's standing authorization: discard it through
+  the exact supported agent composer's clear/select-all action, inspect the
+  empty result, and run a fresh preview. Prioritize the authorized message over
+  preserving typed text. Busy, ambiguous, interactive, or unsupported targets
+  remain blocked
 - writes and Enter bytes target the resolved pane id instead of whichever pane
   happens to be focused
-- staging is verified before Enter; delivery is verified only when the staged
-  text is observed as a new agent turn
+- after one paste, staging readback polls the same pane for up to three seconds
+  to tolerate terminal repaint delay or a transient read failure. It never
+  pastes again while polling. Claude staging must match the current composer,
+  not a historical copy. Receipts record attempts, last state/read error and
+  verification. Enter follows verified staging; delivery requires a new turn
 - for Codex sessions, long or multiline payloads get a delayed confirm Enter
   only when the intended text remains visibly staged after the first Enter
 - message text is length-limited and control-character checked
@@ -160,18 +163,39 @@ outcomes include `preview_safe`, `preview_unsafe`, `unsafe_composer`, `staged`,
 `outcome: delivered` with `delivered: true`; `executed: true` merely records that
 a mutation occurred.
 
-If composer safety or delivery cannot be verified, automated retries stop. The
-manual fallback is to attach to the resolved session, inspect the exact pane,
-and let the human decide how to handle the existing draft, selector, or unknown
-state. The helper must not clear, append to, or submit that state.
+For an authorized send, callers use at most three total attempts, with a
+read-only diagnosis and relevant safe correction between attempts. Do not
+escalate the first recoverable namespace, layout, or display failure to the
+human. Re-resolve the live target and inspect delivery before any retry; only
+proven non-delivery permits another send. Busy live agents are waited on.
 
-The Claude suggestion override is operator-confirmed and preview-first. Do not
-use it for a real draft. The flagged preview reports
-`preview_probe_required`; execution may stage text only after
-`suggestion_probe: verified_empty_buffer` and
-`composer_preflight: safe_claude_suggestion_override`. Keep the payload short
-enough to remain fully visible during staging verification. An unverified
-staged payload receives no Enter.
+An unverified helper result stops blind writes, not read-only recovery. The
+`cross-session-message` skill defines a narrow submit-only recovery for the
+caller's own exact staged payload from a recorded safe-empty preflight. A
+caller must establish current target identity, the complete original payload
+with only verified display wrapping, no intervening edits, and non-submission.
+It may then send one pane-targeted Enter without repasting text or asking for
+repeat authorization. The helper itself does not resume nonempty composers.
+Only new-turn readback permits a separate `verified_staged_recovery` receipt
+with `outcome: delivered` and `delivered: true`. Preserve the original helper
+receipt. Uncertain delivery permits inspection, never a blind resend.
+
+After three failed attempts, ask the human for the one action needed. Escalate
+earlier only if no safe recovery remains, such as ambiguous target identity or
+delivery, unsupported surfaces, or missing authority/effectful transport.
+Existing drafts and uncertain autocomplete ownership do not require human
+input: the owner explicitly permits their replacement for an authorized send.
+Never execute discarded text or append the new message to it. Clearing is
+limited to the verified intended agent composer, never a shell, approval or
+credential prompt. The retry budget does not authorize duplicate delivery.
+
+The Claude suggestion override remains preview-first, without an operator
+confirmation requirement. `preview_probe_required` proceeds to the existing
+empty-buffer probe. If real text is detected, callers replace it under the
+skill's procedure and re-preview. Keep the payload short enough to verify
+fully. If exact intended text is already staged, use submit-only recovery;
+otherwise replace incomplete or mixed staging after proving non-delivery.
+Always confirm the intended new agent turn before recording delivery.
 
 For Codex Desktop threads, `send_message_to_thread` is the actual send. Preview
 means resolving the target thread, surfacing ambiguity, and reading the thread
