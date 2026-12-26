@@ -41,29 +41,29 @@ _botrc_codex_default() {
   command codex "$@"
 }
 
-codex-azure() { _botrc_codex_default --profile azure "$@"; }
+codex-azure() { command codex-azure "$@"; }
 codex-openai() { _botrc_codex_default --profile openai_api "$@"; }
-codex-chatgpt() { _botrc_codex_default --profile chatgpt "$@"; }
+codex-chatgpt() { command codex-chatgpt "$@"; }
 
 # --- Codex yolo aliases (parallel to ccy for Claude) ----------------------
 # Bare `codexy` runs vanilla yolo against the ChatGPT top-level config.toml.
 codexy() { _botrc_codex_default --yolo "$@"; }
-codexy-azure() { _botrc_codex_default --yolo --profile azure "$@"; }
+codexy-azure() { command codex-azure --yolo "$@"; }
 codexy-openai() { _botrc_codex_default --yolo --profile openai_api "$@"; }
-codexy-chatgpt() { _botrc_codex_default --yolo --profile chatgpt "$@"; }
+codexy-chatgpt() { command codex-chatgpt --yolo "$@"; }
 
 # --- Legacy Codex notification aliases -------------------------------------
 # Notification/app-server aliases are paused; keep old names as raw Codex
 # compatibility shims so muscle memory does not accidentally start app-server.
 alias codexn="codex"
-alias codexn-azure="codex --profile azure"
+alias codexn-azure="codex-azure"
 alias codexn-openai="codex --profile openai_api"
-alias codexn-chatgpt="codex --profile chatgpt"
+alias codexn-chatgpt="codex-chatgpt"
 
 alias codexny="codex --yolo"
-alias codexny-azure="codex --yolo --profile azure"
+alias codexny-azure="codex-azure --yolo"
 alias codexny-openai="codex --yolo --profile openai_api"
-alias codexny-chatgpt="codex --yolo --profile chatgpt"
+alias codexny-chatgpt="codex-chatgpt --yolo"
 
 alias codexn-start="codex-app-notify-start"
 alias codexn-stop="codex-app-notify-stop"

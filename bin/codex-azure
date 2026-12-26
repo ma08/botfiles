@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Explicit Azure Codex route. Never changes the default provider or auth cache.
+set -euo pipefail
+
+source "$HOME/pro/botfiles/.botenv"
+credential_file="$HOME/pro/botfiles/secrets/local/codex-azure-astra.rc"
+if [[ ! -f "$credential_file" || -L "$credential_file" ]]; then
+  printf 'codex-azure: expected a regular credential file at %s\n' "$credential_file" >&2
+  exit 78
+fi
+# Avoid an inherited stale value masking an empty/missing route credential.
+unset CODEX_AZURE_API_KEY
+source "$credential_file"
+if [[ -z "${CODEX_AZURE_API_KEY:-}" ]]; then
+  printf 'codex-azure: CODEX_AZURE_API_KEY is missing from %s\n' "$credential_file" >&2
+  exit 78
+fi
+export CODEX_AZURE_API_KEY
+exec codex --profile azure "$@"

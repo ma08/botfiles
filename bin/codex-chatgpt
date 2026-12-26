@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Explicit subscription route; uses the existing ChatGPT login.
+set -euo pipefail
+
+source "$HOME/pro/botfiles/.botenv"
+exec codex --profile chatgpt "$@"

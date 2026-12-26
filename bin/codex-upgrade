@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Upgrade the CLI and managed app-server as one explicit maintenance action.
+set -eo pipefail
+script_path="${BASH_SOURCE[0]}"
+while [ -L "$script_path" ]; do
+  script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+  script_path="$(readlink "$script_path")"
+  [[ "$script_path" = /* ]] || script_path="$script_dir/$script_path"
+done
+script_dir="$(cd "$(dirname "$script_path")" && pwd)"
+if [ -f "$script_dir/../.botenv" ]; then
+  # shellcheck disable=SC1091
+  source "$script_dir/../.botenv"
+fi
+exec python3 "$script_dir/codex-upgrade.py" "$@"
