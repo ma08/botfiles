@@ -495,6 +495,12 @@ class AppleRemindersSafeTests(unittest.TestCase):
         written = snapshot(revision="revision-2", title="Changed")
         changed_again = snapshot(revision="revision-3", title="Changed")
         with (
+            tempfile.TemporaryDirectory(dir=PRIVATE_TEMP_ROOT) as directory,
+            mock.patch.dict(
+                os.environ,
+                {"APPLE_REMINDERS_SAFE_STATE_DIR": directory},
+                clear=False,
+            ),
             mock.patch.object(MODULE, "_reread_target", return_value=before),
             mock.patch.object(
                 MODULE,
