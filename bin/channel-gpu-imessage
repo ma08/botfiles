@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# GPU-local iMessage snapshots and explicitly authorized Mac-mediated sends.
+set -euo pipefail
+umask 077
+
+if [[ "$(hostname -s)" != research-gpu-01 ]]; then
+  echo 'This entry point is for research-gpu-01.' >&2
+  exit 2
+fi
+
+root="$HOME/pro/lab/zone-channel-ingest"
+store="$root/stores/imessage-sourya-mac/current"
+db="$store/chat.db"
+reader="$root/tools/imsg/0.21.0/imsg"
+ssh_mac=(/usr/bin/ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes
+         -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 sourya-mac)
+
+usage() {
+  cat <<'EOF'
+channel-gpu-imessage refresh
+channel-gpu-imessage status
+channel-gpu-imessage chats [--limit N]
+channel-gpu-imessage history --chat-id ID [--limit N]
+channel-gpu-imessage search --query TEXT [--limit N]
+channel-gpu-imessage send-preflight
+channel-gpu-imessage send --approved --to PHONE_OR_EMAIL < message.txt
+EOF
+}
+
+freshness() {
+  if [[ ! -f "$db" ]]; then
+    echo 'iMessage snapshot is missing. Run channel-gpu-imessage refresh.' >&2
+    return 66
+  fi
+  local updated age state=fresh
+  updated=$(stat -c %Y "$db")
+  age=$(( $(date +%s) - updated ))
+  if (( age > 2700 )); then
+    state=stale
+  fi
+  printf 'snapshot=%s captured_at=%s age_seconds=%d\n' \
+    "$state" "$(date -u -d "@$updated" +%FT%TZ)" "$age"
+}
+
+mac_send_ready() {
+  timeout 18 "${ssh_mac[@]}" /bin/bash -s >/dev/null 2>&1 <<'REMOTE'
+set -euo pipefail
+test -x /opt/homebrew/bin/imsg
+test "$(/usr/bin/stat -f %Su /dev/console)" = "$USER"
+/usr/bin/osascript -l AppleScript - <<'SCRIPT'
+with timeout of 8 seconds
+    tell application "Messages"
+        set targetService to first service whose service type is iMessage
+        return id of targetService
+    end tell
+end timeout
+SCRIPT
+REMOTE
+}
+
+case "${1:-}" in
+  refresh)
+    [[ $# == 1 ]] || { usage >&2; exit 2; }
+    install -d -m 700 "$root" "$store"
+    exec 9>"$store/.refresh.lock"
+    flock -n 9 || { echo 'Snapshot refresh already running.' >&2; exit 75; }
+    temp_db=$(mktemp "$store/.chat.db.XXXXXX")
+    trap 'rm -f -- "$temp_db"' EXIT
+    if ! timeout 180 "${ssh_mac[@]}" /bin/bash -s >"$temp_db" 2>/dev/null <<'REMOTE'
+set -euo pipefail
+umask 077
+snapshot_dir=$(mktemp -d /tmp/channel-imessage.XXXXXX)
+trap 'rm -rf -- "$snapshot_dir"' EXIT
+/usr/bin/sqlite3 -readonly -bail "$HOME/Library/Messages/chat.db" \
+  ".timeout 5000" ".backup '$snapshot_dir/chat.db'"
+cat "$snapshot_dir/chat.db"
+REMOTE
+    then
+      echo 'Snapshot refresh failed. Last successful copy retained if available.' >&2
+      exit 69
+    fi
+    if ! /usr/bin/python3 - "$temp_db" <<'PY'
+import sqlite3
+import sys
+from pathlib import Path
+
+try:
+    uri = Path(sys.argv[1]).as_uri() + "?mode=ro&immutable=1"
+    with sqlite3.connect(uri, uri=True) as db:
+        result = db.execute("PRAGMA quick_check").fetchall()
+        assert result == [("ok",)]
+        for table in ("message", "chat", "handle", "chat_message_join"):
+            db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+except (AssertionError, sqlite3.Error):
+    sys.exit(1)
+PY
+    then
+      echo 'Snapshot failed SQLite validation. Last successful copy retained if available.' >&2
+      exit 65
+    fi
+    touch "$temp_db"
+    mv -fT -- "$temp_db" "$db"
+    freshness
+    ;;
+  status)
+    [[ $# == 1 ]] || { usage >&2; exit 2; }
+    freshness
+    ;;
+  chats|history|search)
+    action=$1
+    shift
+    limit=20
+    args=()
+    case "$action" in
+      history)
+        [[ $# -ge 2 && $1 == --chat-id && $2 =~ ^[1-9][0-9]*$ ]] || { usage >&2; exit 2; }
+        args=(--chat-id "$2")
+        shift 2
+        ;;
+      search)
+        [[ $# -ge 2 && $1 == --query && -n $2 ]] || { usage >&2; exit 2; }
+        args=(--query "$2")
+        shift 2
+        ;;
+    esac
+    if (( $# > 0 )); then
+      [[ $# == 2 && $1 == --limit && $2 =~ ^([1-9]|[1-9][0-9]|100)$ ]] || { usage >&2; exit 2; }
+      limit=$2
+    fi
+    freshness >&2
+    exec "$reader" "$action" --db "$db" --limit "$limit" "${args[@]}" --json
+    ;;
+  send-preflight)
+    [[ $# == 1 ]] || { usage >&2; exit 2; }
+    if ! mac_send_ready; then
+      echo 'Mac send preflight failed. Check SSH and whether Messages responds to iMessage account queries.' >&2
+      exit 69
+    fi
+    echo 'Mac SSH and iMessage service query succeeded. Delivery is unverified.'
+    ;;
+  send)
+    if [[ $# != 4 || $2 != --approved || $3 != --to || -t 0 ]]; then
+      usage >&2
+      exit 2
+    fi
+    recipient=$4
+    if [[ ! $recipient =~ ^\+[1-9][0-9]{6,14}$ &&
+          ! $recipient =~ ^[[:alnum:]][[:alnum:]._%+-]*@[[:alnum:]][[:alnum:].-]*\.[[:alpha:]]{2,}$ ]]; then
+      echo 'Use an exact E.164 phone number or email address.' >&2
+      exit 2
+    fi
+    if IFS= read -r -d '' message || [[ -z $message ]]; then
+      echo 'Provide nonempty message text without NUL bytes.' >&2
+      exit 64
+    fi
+    if ! mac_send_ready; then
+      echo 'Mac or its iMessage service is unavailable. No send was attempted.' >&2
+      exit 69
+    fi
+    remote_script=$(cat <<'REMOTE'
+      test -x /opt/homebrew/bin/imsg &&
+        test "$(/usr/bin/stat -f %Su /dev/console)" = "$USER" || exit 78
+      IFS= read -r -d "" text && test -n "$text" || exit 64
+      # Bound the remote process tree even if the GPU disconnects.
+      set -m
+      /opt/homebrew/bin/imsg send --service imessage --no-sms-fallback \
+        --to "$1" --text "$text" --json </dev/null &
+      sender=$!
+      (
+        sleep 35
+        kill -TERM -- "-$sender" 2>/dev/null || true
+      ) </dev/null >/dev/null 2>&1 &
+      watchdog=$!
+      result=0
+      wait "$sender" || result=75
+      kill "$watchdog" 2>/dev/null || true
+      exit "$result"
+REMOTE
+    )
+    outcome=0
+    printf '%s\0' "$message" |
+      timeout 45 "${ssh_mac[@]}" "/bin/bash -c '$remote_script' bash '$recipient'" \
+        >/dev/null 2>&1 || outcome=$?
+    case "$outcome" in
+      0) echo 'Mac accepted the send request. Recipient delivery is unverified.' ;;
+      64|78) echo 'Mac preconditions failed. No send was attempted.' >&2; exit "$outcome" ;;
+      *) echo 'Send outcome unknown. Inspect the Mac conversation before retrying.' >&2; exit 75 ;;
+    esac
+    ;;
+  -h|--help|'') usage ;;
+  *) usage >&2; exit 2 ;;
+esac

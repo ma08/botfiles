@@ -182,6 +182,12 @@ function parseLinkedInEventUrn(eventUrn) {
   }
 }
 
+function threadExtractionNotes(thread) {
+  // Opening a conversation proves access, not that its content was extracted.
+  // Sponsored threads and unsupported layouts may have a preview but no bodies.
+  return thread.messages.length === 0 ? ["empty_thread_messages_unverified"] : [];
+}
+
 async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -657,7 +663,7 @@ async function runRecent(opts) {
           thread_title: thread.thread_title,
           profile_urls: thread.profile_urls,
           messages: thread.messages,
-          extraction_notes: [],
+          extraction_notes: threadExtractionNotes(thread),
         });
       } catch (error) {
         conversations.push({
@@ -674,6 +680,13 @@ async function runRecent(opts) {
 
     if (cards.length > openCount) {
       notes.push(`conversation_cards_not_opened=${cards.length - openCount}`);
+    }
+
+    const contentGapCount = conversations.filter((conversation) =>
+      conversation.extraction_notes.length > 0
+    ).length;
+    if (contentGapCount > 0) {
+      notes.push(`conversation_content_gaps=${contentGapCount}`);
     }
 
     return {
@@ -774,6 +787,7 @@ async function runThread(opts) {
     const thread = targetOpened
       ? await extractThreadMessages(page, opts.maxMessages)
       : { thread_title: null, messages: [] };
+    if (targetOpened) notes.push(...threadExtractionNotes(thread));
     const threadUrl = targetOpened && /\/messaging\/thread\//.test(page.url())
       ? canonicalLinkedInUrl(page.url())
       : canonicalLinkedInUrl(opts.threadUrl);
@@ -994,4 +1008,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseLinkedInEventUrn };
+module.exports = { parseLinkedInEventUrn, threadExtractionNotes };

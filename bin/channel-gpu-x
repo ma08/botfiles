@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Persistent GPU-local dedicated Chrome service for read-only X/Twitter browser transport.
+set -euo pipefail
+umask 077
+
+if [[ "$(hostname -s)" != research-gpu-01 ]]; then
+  echo 'This entry point is for research-gpu-01.' >&2
+  exit 2
+fi
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+unit=channel-gpu-x
+root="${ZONE_CHANNEL_ROOT:-$HOME/pro/lab/zone-channel-ingest}"
+profile="${ZONE_GPU_X_PROFILE:-$root/x-web}"
+endpoint="${ZONE_GPU_X_CDP:-http://127.0.0.1:9226}"
+bird_helper="$script_dir/channel-x-bird.cjs"
+
+resolve_node_bin() {
+  local cand
+  for cand in \
+    "${ZONE_GPU_X_NODE:-}" \
+    "$HOME/pro/lab/tools/node-v26.15.0/bin/node" \
+    "$HOME/.local/bin/node" \
+    "$HOME/pro/lab/tools/node-v24.21.0/bin/node" \
+    "$(command -v node 2>/dev/null || true)" \
+    "/usr/bin/node"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  echo "Missing required node runtime (>=20) for GPU X CDP helper." >&2
+  return 127
+}
+node_bin="$(resolve_node_bin)"
+
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  channel-gpu-x [open|start|restart|stop|status|health|login|maintain]
+EOF
+}
+
+resolve_x11_display() {
+  local candidate num xauth="${XAUTHORITY:-$HOME/.Xauthority}"
+  if [[ -n "${DISPLAY:-}" ]]; then
+    num="${DISPLAY#:}"
+    num="${num%%.*}"
+    if [[ -S "/tmp/.X11-unix/X$num" ]]; then
+      printf '%s\t%s\n' "$DISPLAY" "$xauth"
+      return 0
+    fi
+  fi
+
+  if [[ -S /tmp/.X11-unix/X15 ]] && pgrep -u "$USER" -f 'Xorg :15( |$)' >/dev/null 2>&1; then
+    printf ':15\t%s\n' "$HOME/.Xauthority"
+    return 0
+  fi
+
+  candidate="$(ps -u "$USER" -o args= | awk '/Xorg :[0-9]+/ {for (i=1;i<=NF;i++) if ($i ~ /^:[0-9]+$/) {print $i; exit}}')"
+  if [[ -n "$candidate" ]]; then
+    num="${candidate#:}"
+    if [[ -S "/tmp/.X11-unix/X$num" ]]; then
+      printf '%s\t%s\n' "$candidate" "$HOME/.Xauthority"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+cleanup_stale_profile_locks() {
+  if ! pgrep -u "$USER" -f -- "--user-data-dir=$profile( |$)" >/dev/null 2>&1; then
+    rm -f -- "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket"
+  fi
+}
+
+wait_for_cdp() {
+  local attempts="${1:-40}" i
+  for ((i = 0; i < attempts; i++)); do
+    if curl -fsS --max-time 2 "$endpoint/json/version" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+ensure_service_installed() {
+  local user_unit_dir="$HOME/.config/systemd/user"
+  local src_unit_dir="$HOME/pro/botfiles/systemd/user"
+  install -d -m 755 "$user_unit_dir"
+  if [[ -f "$src_unit_dir/$unit.service" ]] && ! cmp -s "$src_unit_dir/$unit.service" "$user_unit_dir/$unit.service" 2>/dev/null; then
+    install -m 644 "$src_unit_dir/$unit.service" "$user_unit_dir/$unit.service"
+    systemctl --user daemon-reload
+    systemctl --user enable "$unit.service" >/dev/null 2>&1 || true
+  fi
+}
+
+ensure_running() {
+  ensure_service_installed
+  if systemctl --user is-active --quiet "$unit.service" && curl -fsS --max-time 2 "$endpoint/json/version" >/dev/null 2>&1; then
+    return 0
+  fi
+  systemctl --user start "$unit.service"
+  if ! wait_for_cdp 60; then
+    echo "GPU X browser started, but CDP endpoint $endpoint did not become ready." >&2
+    exit 69
+  fi
+}
+
+case "${1:-open}" in
+  run-browser)
+    install -d -m 700 "$root" "$profile"
+    cleanup_stale_profile_locks
+    xvfb_pid=""
+    cleanup_xvfb() {
+      if [[ -n "$xvfb_pid" ]]; then
+        kill "$xvfb_pid" 2>/dev/null || true
+      fi
+    }
+    trap cleanup_xvfb EXIT INT TERM
+
+    if resolved="$(resolve_x11_display)"; then
+      export DISPLAY="${resolved%%$'\t'*}"
+      export XAUTHORITY="${resolved#*$'\t'}"
+    else
+      export DISPLAY=":57"
+      unset XAUTHORITY || true
+      /usr/bin/Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp >/dev/null 2>&1 &
+      xvfb_pid=$!
+      sleep 0.5
+    fi
+
+    exec /usr/bin/google-chrome \
+      --user-data-dir="$profile" \
+      --no-first-run \
+      --no-default-browser-check \
+      --disable-breakpad \
+      --disable-background-networking \
+      --password-store=basic \
+      --remote-debugging-address=127.0.0.1 \
+      --remote-debugging-port=9226 \
+      "https://x.com/home"
+    ;;
+  open|start)
+    ensure_running
+    printf 'Dedicated X Chrome active (%s.service). Browser control: %s\n' "$unit" "$endpoint"
+    ;;
+  login)
+    ensure_running
+    "$node_bin" "$bird_helper" open-login --json
+    ;;
+  restart)
+    ensure_service_installed
+    systemctl --user restart "$unit.service"
+    if ! wait_for_cdp 60; then
+      echo "Restarted $unit.service, but CDP endpoint $endpoint did not become ready." >&2
+      exit 69
+    fi
+    printf 'Dedicated X Chrome restarted (%s.service). Browser control: %s\n' "$unit" "$endpoint"
+    ;;
+  stop)
+    systemctl --user stop "$unit.service"
+    printf 'Stopped %s.service\n' "$unit"
+    ;;
+  status)
+    systemctl --user is-active "$unit.service"
+    curl -fsS --max-time 3 "$endpoint/json/version" >/dev/null
+    printf 'Browser control: %s\n' "$endpoint"
+    exec "$node_bin" "$bird_helper" health --json
+    ;;
+  health)
+    ensure_running
+    exec "$node_bin" "$bird_helper" health --json
+    ;;
+  maintain)
+    rm -rf -- "$root/.playwright-cli" "$PWD/.playwright-cli" 2>/dev/null || true
+    if systemctl --user is-active --quiet "$unit.service"; then
+      exec "$node_bin" "$bird_helper" health --json
+    fi
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

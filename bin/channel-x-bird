@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# BIRDCLAW_BIRD_COMMAND read-only browser adapter wrapper.
+# On research-gpu-01, connects directly to channel-gpu-x (127.0.0.1:9226).
+# On sourya-mac / research-cpu-01, optionally routes read-only browser queries to research-gpu-01-ts
+# when ZONE_X_REMOTE_BROWSER=1 (defaulting to local fail-through so Birdclaw auto-falls back to xurl if unset).
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ "$(hostname -s)" != "research-gpu-01" ]]; then
+  if [[ "${ZONE_X_REMOTE_BROWSER:-1}" == "1" ]]; then
+    remote_cmd='. "$HOME/pro/botfiles/.botenv" 2>/dev/null || true; exec "$HOME/pro/botfiles/bin/channel-x-bird"'
+    for arg in "$@"; do
+      printf -v q '%q' "$arg"
+      remote_cmd+=" $q"
+    done
+    exec ssh -o BatchMode=yes -o ConnectTimeout=10 research-gpu-01-ts "$remote_cmd"
+  fi
+  echo "channel-x-bird local browser service runs on research-gpu-01 (set ZONE_X_REMOTE_BROWSER=1 to route via SSH)." >&2
+  exit 69
+fi
+
+"$script_dir/channel-gpu-x" open >/dev/null 2>&1 || true
+
+for cand in \
+  "$HOME/pro/lab/tools/node-v26.15.0/bin/node" \
+  "$HOME/.local/bin/node" \
+  "$HOME/pro/lab/tools/node-v24.21.0/bin/node" \
+  "$(command -v node 2>/dev/null || true)" \
+  "/usr/bin/node"; do
+  if [[ -n "$cand" && -x "$cand" ]]; then
+    exec "$cand" "$script_dir/channel-x-bird.cjs" "$@"
+  fi
+done
+
+echo "Missing required node runtime for channel-x-bird.cjs" >&2
+exit 127

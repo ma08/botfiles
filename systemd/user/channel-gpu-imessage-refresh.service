@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the GPU's private iMessage snapshot from the Mac
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=210
+ExecStart=%h/pro/botfiles/bin/channel-gpu-imessage refresh

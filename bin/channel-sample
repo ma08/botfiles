@@ -31,6 +31,13 @@ zone_channel_ensure_dirs
 case "$channel" in
   whatsapp)
     out="$ZONE_CHANNEL_WHATSAPP_SAMPLE_DIR/whatsapp-sample-$stamp.json"
+    if [[ "$(hostname -s)" == "research-gpu-01" && "${ZONE_CHANNEL_FORCE_CPU:-0}" != "1" ]]; then
+      zone_channel_audit "sample" "whatsapp-gpu" "$@"
+      "$script_dir/channel-gpu-whatsapp" messages export "$@" --output "$out" >/dev/null
+      chmod 600 "$out"
+      echo "$out"
+      exit 0
+    fi
     if [[ "$#" -eq 0 ]]; then
       set -- messages export --limit 100 --output "$out"
     else

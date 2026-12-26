@@ -1,6 +1,6 @@
 ---
 name: channel-access
-description: Use local read-only iMessage, WhatsApp, and LinkedIn channel access wrappers for raw message discovery, sample exports, and CRM provenance workflows.
+description: Use iMessage, WhatsApp, and LinkedIn channel access for bounded discovery, sample exports, CRM provenance, and explicitly approved sends on the GPU.
 metadata:
   openclaw:
     category: "productivity"
@@ -37,6 +37,53 @@ meeting logistics, follow-up reconstruction, or raw procedural discovery.
   extra message-content logs unless the user asks.
 
 ## State
+
+### research-gpu-01
+
+- GPU WhatsApp runs official WhatsApp Web inside a persistent user service
+  (`channel-gpu-whatsapp.service`, `Restart=on-failure`) on loopback CDP
+  `http://127.0.0.1:9225`, automatically attaching to the retained XFCE desktop
+  (`:15`) when present and falling back to private `Xvfb` when headless.
+- Standard `channel-whatsapp-read` commands on `research-gpu-01` execute locally
+  against that official WhatsApp Web session over loopback CDP without requiring
+  `research-cpu-01` to be online, without opening UI chat threads (zero read
+  receipts), and without writing DOM snapshot files to disk:
+  - `channel-whatsapp-read auth status` (or `channel-gpu-whatsapp health`)
+  - `channel-whatsapp-read chats list --limit 20`
+  - `channel-whatsapp-read messages list --limit 20`
+  - `channel-whatsapp-read messages search "query" --limit 20`
+  - `channel-whatsapp-read messages context --chat JID --id MSG_ID --before 5 --after 5`
+  - Pass `--cpu` (`channel-whatsapp-read --cpu ...`) only when older pre-pairing
+    archive history from `research-cpu-01-ts` is specifically required.
+- After explicit owner approval of the exact recipient and text, send one
+  WhatsApp message on GPU with
+  `channel-gpu-whatsapp send --approved --to JID_OR_E164_OR_self < private-message.txt`.
+  The helper verifies the active chat matches the target before typing and polls
+  for server ack (`ack >= 1`). If the outcome is unknown (`exit 75`), inspect
+  the conversation before retrying.
+- Use `channel-gpu-whatsapp open` / `restart` / `maintain [--reload-if-update]`
+  for lifecycle and modal/update-banner housekeeping. Raw Playwright control
+  (`channel-gpu-whatsapp control attach` / `snapshot`) remains available only
+  for manual UI debugging; avoid broad signed-in snapshots, pairing screenshots,
+  or cookie/storage exports, and run `channel-gpu-whatsapp maintain` afterward
+  to purge any `.playwright-cli` scratch files.
+- Use `channel-gpu-imessage status` for snapshot freshness and
+  `channel-gpu-imessage chats --limit 20`,
+  `channel-gpu-imessage history --chat-id ID --limit 20`, or
+  `channel-gpu-imessage search --query TEXT --limit 20` for bounded NDJSON
+  from the local copy. The age is reported on stderr during reads. A failed
+  pull leaves the last published copy readable. `channel-gpu-imessage refresh`
+  pulls directly from the Mac. A GPU user timer runs it every 30 minutes.
+- After approval of the exact recipient and text, send one iMessage via the
+  Mac with `channel-gpu-imessage send --approved --to PHONE_OR_EMAIL < message.txt`.
+  Use a private input file or stdin and keep its contents out of task artifacts.
+  `channel-gpu-imessage send-preflight` probes the Mac without sending. Mac
+  unavailability prevents submission. If the outcome is unknown, inspect the
+  conversation before retrying.
+- These GPU commands use local private state or direct Mac SSH. The legacy
+  wrappers below retain their existing routes for collector and LinkedIn work.
+
+### Legacy collector and Mac wrappers
 
 Private state lives under:
 

@@ -40,6 +40,8 @@ fi
 : "${ZONE_CHANNEL_LINKEDIN_LOCK:=$ZONE_CHANNEL_LINKEDIN_STORE/browser.lock}"
 if [[ "$(uname -s)" == "Darwin" ]] && command -v imsg >/dev/null 2>&1; then
   : "${ZONE_CHANNEL_IMSG_BIN:=$(command -v imsg)}"
+elif [[ -x "$ZONE_CHANNEL_ROOT/tools/imsg/0.21.0/imsg" ]]; then
+  : "${ZONE_CHANNEL_IMSG_BIN:=$ZONE_CHANNEL_ROOT/tools/imsg/0.21.0/imsg}"
 else
   : "${ZONE_CHANNEL_IMSG_BIN:=$ZONE_CHANNEL_ROOT/tools/imsg/0.11.0/imsg}"
 fi

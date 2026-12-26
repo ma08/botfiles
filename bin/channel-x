@@ -1,0 +1,985 @@
+#!/usr/bin/env python3
+"""
+Unified cache-first X/Twitter CLI across research-gpu-01, sourya-mac, and research-cpu-01.
+
+Wraps upstream Birdclaw v0.18.0 (canonical SQLite + FTS5 + JSONL shard backup store),
+the read-only GPU Chrome CDP adapter (`channel-x-bird`), optional public FxTwitter imports,
+and official X API v2 (`xurl`) fallback.
+
+Core Rules:
+- Always checks local Birdclaw SQLite/FTS5 cache first (across `acct_curious_queue` and `public`).
+- Never performs live X requests unless a read/thread misses local cache or `--live` / `--sync` / `--refresh` is explicitly requested.
+- Tracks thread-hydration and search-query TTL provenance in `~/.birdclaw/channel-x-queries.sqlite` so repeated searches/threads reuse local cache.
+- Strictly read-only: zero social write mutations. Never reads or prints `~/.xurl`, cookies, or `.env`.
+"""
+
+import argparse
+import json
+import os
+import re
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+DEFAULT_ACCOUNT = os.environ.get("ZONE_X_ACCOUNT", "acct_curious_queue")
+DEFAULT_HANDLE = os.environ.get("ZONE_X_HANDLE", "curious_queue")
+DEFAULT_REMOTE_URL = "https://github.com/ma08/birdclaw-backup.git"
+
+
+def resolve_birdclaw_home() -> Path:
+    env_home = os.environ.get("BIRDCLAW_HOME")
+    if env_home:
+        return Path(env_home).expanduser()
+    return Path.home() / ".birdclaw"
+
+
+def resolve_bin(name: str) -> str:
+    candidates = [
+        Path.home() / "pro/botfiles/bin" / name,
+        Path.home() / ".local/bin" / name,
+        Path("/opt/homebrew/bin") / name,
+        Path("/home/linuxbrew/.linuxbrew/bin") / name,
+    ]
+    for cand in candidates:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return name
+
+
+def open_provenance_db() -> sqlite3.Connection:
+    bc_home = resolve_birdclaw_home()
+    bc_home.mkdir(parents=True, exist_ok=True)
+    db_path = bc_home / "channel-x-queries.sqlite"
+    con = sqlite3.connect(str(db_path))
+    os.chmod(db_path, 0o600)
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS thread_fetches (
+            tweet_id TEXT PRIMARY KEY,
+            fetched_at INTEGER NOT NULL,
+            transport TEXT NOT NULL,
+            item_count INTEGER NOT NULL
+        )
+        """
+    )
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS search_fetches (
+            norm_query TEXT PRIMARY KEY,
+            raw_query TEXT NOT NULL,
+            fetched_at INTEGER NOT NULL,
+            transport TEXT NOT NULL,
+            item_count INTEGER NOT NULL,
+            tweet_ids_json TEXT NOT NULL
+        )
+        """
+    )
+    con.commit()
+    return con
+
+
+def normalize_query(q: str) -> str:
+    return " ".join((q or "").strip().lower().split())
+
+
+def extract_tweet_id(raw: str) -> str:
+    s = (raw or "").strip()
+    if re.fullmatch(r"\d{1,20}", s):
+        return s
+    m = re.search(r"status/(\d{1,20})", s)
+    if m:
+        return m.group(1)
+    raise ValueError(f"Expected numeric tweet ID or x.com/.../status/<id> URL, got: {raw}")
+
+
+def run_cmd(
+    args: list[str],
+    input_text: str | None = None,
+    timeout: int = 90,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.setdefault("BIRDCLAW_BACKUP_AUTO_SYNC", "0")
+    env.setdefault("BIRDCLAW_DISABLE_LIVE_WRITES", "1")
+    bird_bin = resolve_bin("channel-x-bird")
+    if os.path.exists(bird_bin):
+        env.setdefault("BIRDCLAW_BIRD_COMMAND", bird_bin)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        args,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=env,
+    )
+
+
+def parse_json_safely(raw: str):
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        for ln in reversed(lines):
+            try:
+                return json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+        return None
+
+
+def emit(payload: dict | list, as_json: bool = True, exit_code: int = 0) -> None:
+    if as_json:
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    else:
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    sys.exit(exit_code)
+
+
+def get_cached_tweet(tweet_id: str) -> dict | None:
+    bc = resolve_bin("birdclaw")
+    for acct in [DEFAULT_ACCOUNT, "public"]:
+        res = run_cmd([bc, "show", "tweet", tweet_id, "--account", acct, "--json"])
+        if res.returncode == 0:
+            parsed = parse_json_safely(res.stdout)
+            if isinstance(parsed, dict) and parsed.get("id") == tweet_id:
+                return parsed
+    return None
+
+
+def get_cached_thread(tweet_id: str, limit: int = 80) -> dict | None:
+    bc = resolve_bin("birdclaw")
+    merged_items: dict[str, dict] = {}
+    anchor_id = tweet_id
+    truncated = False
+    for acct in [DEFAULT_ACCOUNT, "public"]:
+        res = run_cmd(
+            [
+                bc,
+                "show",
+                "thread",
+                tweet_id,
+                "--account",
+                acct,
+                "--limit",
+                str(limit),
+                "--json",
+            ]
+        )
+        if res.returncode == 0:
+            parsed = parse_json_safely(res.stdout)
+            if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
+                anchor_id = parsed.get("anchorId") or anchor_id
+                truncated = truncated or bool(parsed.get("truncated"))
+                for item in parsed["items"]:
+                    if isinstance(item, dict) and item.get("id"):
+                        merged_items[item["id"]] = item
+    if not merged_items:
+        return None
+    items = sorted(
+        merged_items.values(),
+        key=lambda x: (x.get("createdAt") or "", x.get("id") or ""),
+    )
+    return {
+        "anchorId": anchor_id,
+        "itemCount": len(items),
+        "items": items[:limit],
+        "truncated": truncated or len(items) > limit,
+    }
+
+
+def search_local_birdclaw(
+    query: str,
+    limit: int = 20,
+    bookmarked: bool = False,
+    authored_only: bool = False,
+    author: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> list[dict]:
+    bc = resolve_bin("birdclaw")
+    accounts = [DEFAULT_ACCOUNT] if (bookmarked or authored_only) else [DEFAULT_ACCOUNT, "public"]
+    resources = ["authored"] if authored_only else ["home", "mentions", "authored", "search"]
+    if bookmarked:
+        resources = ["home"]
+
+    merged: dict[str, dict] = {}
+    for acct in accounts:
+        for resource in resources:
+            cmd = [bc, "search", "tweets"]
+            if query:
+                cmd.append(query)
+            cmd.extend(["--account", acct, "--resource", resource, "--limit", str(limit), "--json"])
+            if bookmarked:
+                cmd.append("--bookmarked")
+            if author:
+                cmd.extend(["--author", author])
+            if since:
+                cmd.extend(["--since", since])
+            if until:
+                cmd.extend(["--until", until])
+            res = run_cmd(cmd)
+            if res.returncode == 0:
+                parsed = parse_json_safely(res.stdout)
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        if isinstance(item, dict) and item.get("id"):
+                            if item["id"] not in merged:
+                                merged[item["id"]] = item
+    if authored_only and not merged:
+        # Also include any tweets by @DEFAULT_HANDLE imported into public
+        for acct in [DEFAULT_ACCOUNT, "public"]:
+            cmd = [bc, "search", "tweets"]
+            if query:
+                cmd.append(query)
+            cmd.extend(["--account", acct, "--author", f"@{DEFAULT_HANDLE}", "--limit", str(limit), "--json"])
+            res = run_cmd(cmd)
+            if res.returncode == 0:
+                parsed = parse_json_safely(res.stdout)
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        if isinstance(item, dict) and item.get("id") and item["id"] not in merged:
+                            merged[item["id"]] = item
+
+    rows = sorted(
+        merged.values(),
+        key=lambda x: (x.get("createdAt") or "", x.get("id") or ""),
+        reverse=True,
+    )
+    return rows[:limit]
+
+
+def import_xurl_json_line(json_line: str) -> dict:
+    bc = resolve_bin("birdclaw")
+    res = run_cmd([bc, "import", "x-json", "-", "--json"], input_text=json_line.strip() + "\n")
+    if res.returncode != 0:
+        raise RuntimeError(f"birdclaw import x-json failed: {res.stderr or res.stdout}")
+    return parse_json_safely(res.stdout) or {"imported": 0}
+
+
+def transport_order(requested: str) -> list[str]:
+    if requested != "auto":
+        return [requested]
+    return ["browser", "xurl", "fxtwitter"]
+
+
+def fetch_post_live(tweet_id: str, requested_transport: str) -> tuple[str, list[str]]:
+    errors: list[str] = []
+    bc = resolve_bin("birdclaw")
+    bird = resolve_bin("channel-x-bird")
+    xurl = resolve_bin("xurl")
+
+    for tr in transport_order(requested_transport):
+        if tr == "browser":
+            res = run_cmd([bird, "read", tweet_id, "--as-xurl-json"], timeout=45)
+            if res.returncode == 0 and res.stdout.strip():
+                import_xurl_json_line(res.stdout.strip())
+                return "browser", errors
+            if res.returncode == 78:
+                errors.append(f"browser: {res.stderr.strip()}")
+            else:
+                errors.append(f"browser(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:200]}")
+        elif tr == "xurl":
+            res = run_cmd([xurl, "read", tweet_id], timeout=30)
+            if res.returncode == 0 and res.stdout.strip():
+                payload = parse_json_safely(res.stdout)
+                if isinstance(payload, dict) and payload.get("data"):
+                    import_xurl_json_line(json.dumps(payload))
+                    return "xurl", errors
+            errors.append(f"xurl(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:200]}")
+        elif tr == "fxtwitter":
+            res = run_cmd([bc, "import", "tweet", tweet_id, "--fxtwitter", "--json"], timeout=30)
+            if res.returncode == 0:
+                return "fxtwitter", errors
+            errors.append(f"fxtwitter(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:200]}")
+    raise RuntimeError("All live transports failed: " + " | ".join(errors))
+
+
+def fetch_thread_live(
+    tweet_id: str, max_pages: int, limit: int, requested_transport: str
+) -> tuple[str, list[str]]:
+    errors: list[str] = []
+    bc = resolve_bin("birdclaw")
+    bird = resolve_bin("channel-x-bird")
+    xurl = resolve_bin("xurl")
+
+    for tr in transport_order(requested_transport):
+        if tr == "browser":
+            res = run_cmd(
+                [
+                    bird,
+                    "thread",
+                    tweet_id,
+                    "-n",
+                    str(max(limit, 60)),
+                    "--max-pages",
+                    str(max_pages),
+                    "--as-xurl-json",
+                ],
+                timeout=75,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                import_xurl_json_line(res.stdout.strip())
+                return "browser", errors
+            errors.append(f"browser(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:220]}")
+        elif tr == "xurl":
+            r1 = run_cmd([xurl, "read", tweet_id], timeout=30)
+            p1 = parse_json_safely(r1.stdout) if r1.returncode == 0 else None
+            if isinstance(p1, dict) and p1.get("data"):
+                import_xurl_json_line(json.dumps(p1))
+                conv_id = (
+                    p1["data"].get("conversation_id")
+                    if isinstance(p1["data"], dict)
+                    else tweet_id
+                ) or tweet_id
+                r2 = run_cmd([xurl, "search", f"conversation_id:{conv_id}", "-n", str(min(limit, 100))], timeout=30)
+                p2 = parse_json_safely(r2.stdout) if r2.returncode == 0 else None
+                if isinstance(p2, dict) and p2.get("data"):
+                    import_xurl_json_line(json.dumps(p2))
+                return "xurl", errors
+            errors.append(f"xurl(exit={r1.returncode}): {(r1.stderr or r1.stdout).strip()[:200]}")
+        elif tr == "fxtwitter":
+            res = run_cmd(
+                [bc, "import", "conversation", tweet_id, "--fxtwitter", "--limit", str(limit), "--json"],
+                timeout=45,
+            )
+            if res.returncode == 0:
+                return "fxtwitter", errors
+            errors.append(f"fxtwitter(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:200]}")
+    raise RuntimeError("All live thread transports failed: " + " | ".join(errors))
+
+
+def fetch_search_live(
+    query: str, limit: int, max_pages: int, requested_transport: str
+) -> tuple[str, list[str], list[str]]:
+    errors: list[str] = []
+    bc = resolve_bin("birdclaw")
+    bird = resolve_bin("channel-x-bird")
+    xurl = resolve_bin("xurl")
+
+    for tr in transport_order(requested_transport):
+        if tr == "browser":
+            res = run_cmd(
+                [
+                    bird,
+                    "search",
+                    query,
+                    "-n",
+                    str(limit),
+                    "--max-pages",
+                    str(max_pages),
+                    "--as-xurl-json",
+                ],
+                timeout=75,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                payload = parse_json_safely(res.stdout)
+                ids = [t["id"] for t in (payload.get("data") or []) if isinstance(t, dict) and t.get("id")] if isinstance(payload, dict) else []
+                if ids:
+                    import_xurl_json_line(res.stdout.strip())
+                return "browser", ids, errors
+            errors.append(f"browser(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:220]}")
+        elif tr == "xurl":
+            res = run_cmd([xurl, "search", query, "-n", str(min(max(limit, 10), 100))], timeout=35)
+            if res.returncode == 0 and res.stdout.strip():
+                payload = parse_json_safely(res.stdout)
+                if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                    ids = [t["id"] for t in payload["data"] if isinstance(t, dict) and t.get("id")]
+                    if ids:
+                        import_xurl_json_line(json.dumps(payload))
+                    return "xurl", ids, errors
+            errors.append(f"xurl(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:200]}")
+        elif tr == "fxtwitter":
+            res = run_cmd(
+                [
+                    bc,
+                    "search",
+                    "tweets",
+                    query,
+                    "--fxtwitter",
+                    "--limit",
+                    str(limit),
+                    "--max-pages",
+                    str(max_pages),
+                    "--json",
+                ],
+                timeout=45,
+            )
+            if res.returncode == 0:
+                parsed = parse_json_safely(res.stdout)
+                ids = []
+                if isinstance(parsed, dict) and isinstance(parsed.get("tweetIds"), list):
+                    ids = [str(x) for x in parsed["tweetIds"]]
+                return "fxtwitter", ids, errors
+            errors.append(f"fxtwitter(exit={res.returncode}): {(res.stderr or res.stdout).strip()[:200]}")
+    raise RuntimeError("All live search transports failed: " + " | ".join(errors))
+
+
+def resolve_backup_config() -> tuple[str, str]:
+    cfg_path = resolve_birdclaw_home() / "config.json"
+    repo_path = ""
+    remote_url = DEFAULT_REMOTE_URL
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text())
+            b = cfg.get("backup") or {}
+            repo_path = b.get("repoPath") or ""
+            remote_url = b.get("remoteUrl") or remote_url
+        except Exception:
+            pass
+    if not repo_path:
+        host = socket.gethostname().split(".")[0]
+        if host == "research-gpu-01":
+            repo_path = str(Path.home() / "pro/lab/birdclaw-backup")
+        elif host == "research-cpu-01":
+            repo_path = "/srv/research/private/birdclaw-backup/repo"
+        else:
+            repo_path = str(Path.home() / ".local/share/birdclaw-backup")
+    return repo_path, remote_url
+
+
+def cmd_health(args: argparse.Namespace) -> None:
+    bc = resolve_bin("birdclaw")
+    xurl = resolve_bin("xurl")
+    bird = resolve_bin("channel-x-bird")
+    bc_home = resolve_birdclaw_home()
+    db_file = bc_home / "birdclaw.sqlite"
+
+    bc_ver = run_cmd([bc, "--version"]).stdout.strip()
+    xurl_ver = run_cmd([xurl, "version"]).stdout.strip()
+    xurl_auth = run_cmd([xurl, "auth", "status"]).stdout.strip()
+    has_xurl_oauth = bool(re.search(r"oauth2:\s+(?!\(none\)|–|-)\S+", xurl_auth))
+
+    counts: dict[str, int] = {}
+    if db_file.is_file():
+        con = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+        for tbl in ["tweets", "profiles", "follow_edges", "follow_snapshots", "follow_events"]:
+            try:
+                counts[tbl] = con.execute(f"SELECT count(*) FROM {tbl}").fetchone()[0]
+            except Exception:
+                counts[tbl] = 0
+        try:
+            counts["bookmarks"] = con.execute(
+                "SELECT count(*) FROM tweet_collections WHERE kind='bookmark' OR kind='bookmarks'"
+            ).fetchone()[0]
+            if counts["bookmarks"] == 0:
+                counts["bookmarks"] = con.execute(
+                    "SELECT count(*) FROM tweet_collections"
+                ).fetchone()[0]
+        except Exception:
+            counts["bookmarks"] = 0
+        try:
+            counts["authored_edges"] = con.execute(
+                "SELECT count(*) FROM tweet_account_edges WHERE kind='authored'"
+            ).fetchone()[0]
+        except Exception:
+            counts["authored_edges"] = 0
+        con.close()
+
+    pcon = open_provenance_db()
+    counts["hydrated_threads"] = pcon.execute("SELECT count(*) FROM thread_fetches").fetchone()[0]
+    counts["cached_search_queries"] = pcon.execute("SELECT count(*) FROM search_fetches").fetchone()[0]
+    pcon.close()
+
+    browser_status = None
+    host = socket.gethostname().split(".")[0]
+    if host == "research-gpu-01" or os.environ.get("ZONE_X_REMOTE_BROWSER", "1") == "1":
+        bres = run_cmd([bird, "health"], timeout=15)
+        browser_status = parse_json_safely(bres.stdout) or {
+            "authenticated": False,
+            "exitCode": bres.returncode,
+            "error": (bres.stderr or bres.stdout).strip()[:200],
+        }
+
+    repo_path, remote_url = resolve_backup_config()
+    emit(
+        {
+            "ok": True,
+            "host": host,
+            "birdclawVersion": bc_ver,
+            "xurlVersion": xurl_ver,
+            "birdclawHome": str(bc_home),
+            "backupRepoPath": repo_path,
+            "backupRemoteUrl": remote_url,
+            "counts": counts,
+            "browserTransport": browser_status,
+            "xurlConfiguredOAuth2": has_xurl_oauth,
+        },
+        args.json,
+    )
+
+
+def cmd_post(args: argparse.Namespace) -> None:
+    tweet_id = extract_tweet_id(args.target)
+    if not args.refresh:
+        cached = get_cached_tweet(tweet_id)
+        if cached:
+            emit(
+                {
+                    "ok": True,
+                    "cacheHit": True,
+                    "source": "local-cache",
+                    "tweetId": tweet_id,
+                    "tweet": cached,
+                },
+                args.json,
+            )
+
+    used_transport, warnings = fetch_post_live(tweet_id, args.transport)
+    tweet = get_cached_tweet(tweet_id)
+    emit(
+        {
+            "ok": tweet is not None,
+            "cacheHit": False,
+            "source": used_transport,
+            "tweetId": tweet_id,
+            "warnings": warnings,
+            "tweet": tweet,
+        },
+        args.json,
+        0 if tweet else 1,
+    )
+
+
+def cmd_thread(args: argparse.Namespace) -> None:
+    tweet_id = extract_tweet_id(args.target)
+    pcon = open_provenance_db()
+    prov = pcon.execute(
+        "SELECT fetched_at, transport, item_count FROM thread_fetches WHERE tweet_id = ?",
+        (tweet_id,),
+    ).fetchone()
+
+    if not args.refresh:
+        cached = get_cached_thread(tweet_id, args.limit)
+        if cached and (prov is not None or cached["itemCount"] >= 2):
+            pcon.close()
+            emit(
+                {
+                    "ok": True,
+                    "cacheHit": True,
+                    "source": "local-cache",
+                    "lastHydratedAt": prov[0] if prov else None,
+                    "lastTransport": prov[1] if prov else "birdclaw-store",
+                    "thread": cached,
+                },
+                args.json,
+            )
+
+    used_transport, warnings = fetch_thread_live(
+        tweet_id, args.max_pages, args.limit, args.transport
+    )
+    thread = get_cached_thread(tweet_id, args.limit)
+    now_ts = int(time.time())
+    pcon.execute(
+        "INSERT OR REPLACE INTO thread_fetches(tweet_id, fetched_at, transport, item_count) VALUES (?, ?, ?, ?)",
+        (tweet_id, now_ts, used_transport, thread["itemCount"] if thread else 0),
+    )
+    pcon.commit()
+    pcon.close()
+    emit(
+        {
+            "ok": thread is not None,
+            "cacheHit": False,
+            "source": used_transport,
+            "hydratedAt": now_ts,
+            "warnings": warnings,
+            "thread": thread,
+        },
+        args.json,
+        0 if thread else 1,
+    )
+
+
+def cmd_search(args: argparse.Namespace) -> None:
+    norm_q = normalize_query(args.query)
+    pcon = open_provenance_db()
+    prov = pcon.execute(
+        "SELECT fetched_at, transport, item_count, tweet_ids_json FROM search_fetches WHERE norm_query = ?",
+        (norm_q,),
+    ).fetchone()
+    now_ts = int(time.time())
+    fresh_ttl = (
+        prov is not None
+        and not args.refresh
+        and (now_ts - int(prov[0])) <= int(args.ttl)
+    )
+
+    if not args.live and not args.refresh:
+        items = search_local_birdclaw(
+            args.query,
+            limit=args.limit,
+            bookmarked=args.bookmarked,
+            author=args.author,
+            since=args.since,
+            until=args.until,
+        )
+        pcon.close()
+        emit(
+            {
+                "ok": True,
+                "cacheHit": True,
+                "mode": "local-only",
+                "query": args.query,
+                "lastLiveFetchAt": prov[0] if prov else None,
+                "lastLiveTransport": prov[1] if prov else None,
+                "count": len(items),
+                "items": items,
+            },
+            args.json,
+        )
+
+    if fresh_ttl:
+        items = search_local_birdclaw(
+            args.query,
+            limit=args.limit,
+            bookmarked=args.bookmarked,
+            author=args.author,
+            since=args.since,
+            until=args.until,
+        )
+        # Also include exact tweet IDs recorded by that live search if FTS tokenization differs
+        saved_ids = json.loads(prov[3]) if prov and prov[3] else []
+        seen_ids = {it["id"] for it in items if isinstance(it, dict) and it.get("id")}
+        for tid in saved_ids:
+            if len(items) >= args.limit:
+                break
+            if tid not in seen_ids:
+                tw = get_cached_tweet(tid)
+                if tw:
+                    items.append(tw)
+                    seen_ids.add(tid)
+        pcon.close()
+        emit(
+            {
+                "ok": True,
+                "cacheHit": True,
+                "reason": "fresh_query_ttl",
+                "ageSeconds": now_ts - int(prov[0]),
+                "ttlSeconds": args.ttl,
+                "lastLiveTransport": prov[1],
+                "query": args.query,
+                "count": len(items),
+                "items": items[: args.limit],
+            },
+            args.json,
+        )
+
+    used_transport, fetched_ids, warnings = fetch_search_live(
+        args.query, args.limit, args.max_pages, args.transport
+    )
+    pcon.execute(
+        """
+        INSERT OR REPLACE INTO search_fetches(norm_query, raw_query, fetched_at, transport, item_count, tweet_ids_json)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (norm_q, args.query, now_ts, used_transport, len(fetched_ids), json.dumps(fetched_ids)),
+    )
+    pcon.commit()
+    pcon.close()
+
+    items = search_local_birdclaw(
+        args.query,
+        limit=args.limit,
+        bookmarked=args.bookmarked,
+        author=args.author,
+        since=args.since,
+        until=args.until,
+    )
+    seen_ids = {it["id"] for it in items if isinstance(it, dict) and it.get("id")}
+    for tid in fetched_ids:
+        if len(items) >= args.limit:
+            break
+        if tid not in seen_ids:
+            tw = get_cached_tweet(tid)
+            if tw:
+                items.append(tw)
+                seen_ids.add(tid)
+
+    emit(
+        {
+            "ok": True,
+            "cacheHit": False,
+            "source": used_transport,
+            "fetchedCount": len(fetched_ids),
+            "warnings": warnings,
+            "query": args.query,
+            "count": len(items[: args.limit]),
+            "items": items[: args.limit],
+        },
+        args.json,
+    )
+
+
+def cmd_bookmarks(args: argparse.Namespace) -> None:
+    bc = resolve_bin("birdclaw")
+    sync_result = None
+    if args.sync or args.refresh:
+        mode = "bird" if args.transport == "browser" else ("xurl" if args.transport == "xurl" else "auto")
+        cmd = [
+            bc,
+            "sync",
+            "bookmarks",
+            "--account",
+            DEFAULT_ACCOUNT,
+            "--mode",
+            mode,
+            "--early-stop",
+            "--max-pages",
+            str(args.max_pages),
+            "--limit",
+            str(max(args.limit, 40)),
+            "--json",
+        ]
+        if args.refresh:
+            cmd.append("--refresh")
+        res = run_cmd(cmd, timeout=120)
+        if res.returncode != 0:
+            emit(
+                {
+                    "ok": False,
+                    "error": (res.stderr or res.stdout).strip(),
+                },
+                args.json,
+                res.returncode,
+            )
+        sync_result = parse_json_safely(res.stdout)
+
+    items = search_local_birdclaw(
+        args.query or "",
+        limit=args.limit,
+        bookmarked=True,
+    )
+    emit(
+        {
+            "ok": True,
+            "cacheHit": sync_result is None,
+            "sync": sync_result,
+            "count": len(items),
+            "items": items,
+        },
+        args.json,
+    )
+
+
+def cmd_authored(args: argparse.Namespace) -> None:
+    bc = resolve_bin("birdclaw")
+    sync_result = None
+    if args.sync:
+        mode = "bird" if args.transport == "browser" else ("xurl" if args.transport == "xurl" else "auto")
+        cmd = [
+            bc,
+            "sync",
+            "authored",
+            "--account",
+            DEFAULT_ACCOUNT,
+            "--mode",
+            mode,
+            "--max-pages",
+            str(args.max_pages),
+            "--limit",
+            str(max(args.limit, 40)),
+            "--json",
+        ]
+        res = run_cmd(cmd, timeout=120)
+        if res.returncode != 0:
+            emit(
+                {
+                    "ok": False,
+                    "error": (res.stderr or res.stdout).strip(),
+                },
+                args.json,
+                res.returncode,
+            )
+        sync_result = parse_json_safely(res.stdout)
+
+    items = search_local_birdclaw(
+        args.query or "",
+        limit=args.limit,
+        authored_only=True,
+    )
+    emit(
+        {
+            "ok": True,
+            "cacheHit": sync_result is None,
+            "sync": sync_result,
+            "count": len(items),
+            "items": items,
+        },
+        args.json,
+    )
+
+
+def cmd_graph(args: argparse.Namespace, extra: list[str]) -> None:
+    bc = resolve_bin("birdclaw")
+    sub = args.subcommand
+    if sub in ("sync-followers", "sync-following"):
+        direction = "followers" if sub == "sync-followers" else "following"
+        cmd = [bc, "sync", direction, "--account", DEFAULT_ACCOUNT, *extra]
+    else:
+        cmd = [bc, "graph", sub, "--account", DEFAULT_ACCOUNT, *extra]
+    if "--json" not in cmd:
+        cmd.append("--json")
+    res = run_cmd(cmd, timeout=120)
+    sys.stdout.write(res.stdout)
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+    sys.exit(res.returncode)
+
+
+def tighten_repo_permissions(repo_path: str) -> None:
+    rp = Path(repo_path).expanduser()
+    if not rp.exists():
+        return
+    for root, dirs, files in os.walk(rp):
+        try:
+            st = os.stat(root).st_mode
+            if st & 0o077:
+                os.chmod(root, st & ~0o077)
+        except OSError:
+            pass
+        for fname in files:
+            fpath = os.path.join(root, fname)
+            if os.path.islink(fpath):
+                continue
+            try:
+                fst = os.stat(fpath).st_mode
+                if fst & 0o077:
+                    os.chmod(fpath, fst & ~0o077)
+            except OSError:
+                pass
+
+
+def cmd_cache_sync(args: argparse.Namespace) -> None:
+    os.umask(0o077)
+    bc = resolve_bin("birdclaw")
+    repo_path, remote_url = resolve_backup_config()
+    tighten_repo_permissions(repo_path)
+    res = run_cmd(
+        [bc, "backup", "sync", "--repo", repo_path, "--remote", remote_url, "--json"],
+        timeout=180,
+    )
+    tighten_repo_permissions(repo_path)
+    if res.returncode != 0:
+        emit(
+            {
+                "ok": False,
+                "repoPath": repo_path,
+                "remoteUrl": remote_url,
+                "error": (res.stderr or res.stdout).strip(),
+            },
+            args.json,
+            res.returncode,
+        )
+    emit(parse_json_safely(res.stdout) or {"ok": True}, args.json)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="channel-x",
+        description="Unified cache-first X/Twitter CLI (Birdclaw v0.18.0 + GPU browser CDP + xurl fallback)",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_health = sub.add_parser("health", help="Inspect local cache counts, browser CDP, and xurl status")
+    p_health.add_argument("--json", action="store_true", default=True)
+
+    p_post = sub.add_parser("post", help="Read one post (local cache first, live fetch only on miss or --refresh)")
+    p_post.add_argument("target", help="Tweet ID or https://x.com/<handle>/status/<id> URL")
+    p_post.add_argument("--refresh", action="store_true", help="Force live refresh even if cached")
+    p_post.add_argument("--transport", choices=["auto", "browser", "xurl", "fxtwitter"], default="auto")
+    p_post.add_argument("--json", action="store_true", default=True)
+
+    p_thread = sub.add_parser("thread", help="Read full conversation thread (local cache first)")
+    p_thread.add_argument("target", help="Tweet ID or https://x.com/<handle>/status/<id> URL")
+    p_thread.add_argument("--refresh", action="store_true", help="Force live thread re-hydration")
+    p_thread.add_argument("--limit", type=int, default=80)
+    p_thread.add_argument("--max-pages", type=int, default=2)
+    p_thread.add_argument("--transport", choices=["auto", "browser", "xurl", "fxtwitter"], default="auto")
+    p_thread.add_argument("--json", action="store_true", default=True)
+
+    p_search = sub.add_parser("search", help="Search local FTS5 cache first; pass --live or --refresh for live X discovery")
+    p_search.add_argument("query", nargs="?", default="", help="Search query")
+    p_search.add_argument("--live", action="store_true", help="Fetch live if query TTL is missing/expired")
+    p_search.add_argument("--refresh", action="store_true", help="Bypass query TTL and force live fetch")
+    p_search.add_argument("--ttl", type=int, default=3600, help="Query cache TTL in seconds (default 3600)")
+    p_search.add_argument("--limit", type=int, default=20)
+    p_search.add_argument("--max-pages", type=int, default=2)
+    p_search.add_argument("--bookmarked", action="store_true")
+    p_search.add_argument("--author", help="Filter by @handle")
+    p_search.add_argument("--since", help="ISO date YYYY-MM-DD")
+    p_search.add_argument("--until", help="ISO date YYYY-MM-DD")
+    p_search.add_argument("--transport", choices=["auto", "browser", "xurl", "fxtwitter"], default="auto")
+    p_search.add_argument("--json", action="store_true", default=True)
+
+    p_bm = sub.add_parser("bookmarks", help="Query cached bookmarks (pass --sync to fetch new bookmarks)")
+    p_bm.add_argument("--query", "-q", default="", help="Optional FTS query within bookmarks")
+    p_bm.add_argument("--sync", action="store_true", help="Incremental sync with --early-stop")
+    p_bm.add_argument("--refresh", action="store_true", help="Force live bookmark sync bypassing sync cache")
+    p_bm.add_argument("--limit", type=int, default=30)
+    p_bm.add_argument("--max-pages", type=int, default=3)
+    p_bm.add_argument("--transport", choices=["auto", "browser", "xurl"], default="auto")
+    p_bm.add_argument("--json", action="store_true", default=True)
+
+    p_au = sub.add_parser("authored", help="Query cached own posts & replies (pass --sync to fetch newer posts)")
+    p_au.add_argument("--query", "-q", default="", help="Optional FTS query within own posts")
+    p_au.add_argument("--sync", action="store_true", help="Incremental sync of authored posts")
+    p_au.add_argument("--limit", type=int, default=30)
+    p_au.add_argument("--max-pages", type=int, default=3)
+    p_au.add_argument("--transport", choices=["auto", "browser", "xurl"], default="auto")
+    p_au.add_argument("--json", action="store_true", default=True)
+
+    p_gr = sub.add_parser("graph", help="Cache-only follow-graph queries (or explicit dry-run/live sync)")
+    p_gr.add_argument(
+        "subcommand",
+        choices=[
+            "summary",
+            "top-followers",
+            "mutuals",
+            "non-mutual-following",
+            "unfollowed",
+            "events",
+            "sync-followers",
+            "sync-following",
+        ],
+    )
+
+    p_cs = sub.add_parser("cache-sync", help="Merge-sync local Birdclaw cache with private ma08/birdclaw-backup")
+    p_cs.add_argument("--json", action="store_true", default=True)
+
+    return p
+
+
+def main() -> None:
+    os.umask(0o077)
+    parser = build_parser()
+    if len(sys.argv) >= 2 and sys.argv[1] == "graph":
+        args, extra = parser.parse_known_args()
+        cmd_graph(args, extra)
+        return
+    args = parser.parse_args()
+    if args.cmd == "health":
+        cmd_health(args)
+    elif args.cmd == "post":
+        cmd_post(args)
+    elif args.cmd == "thread":
+        cmd_thread(args)
+    elif args.cmd == "search":
+        cmd_search(args)
+    elif args.cmd == "bookmarks":
+        cmd_bookmarks(args)
+    elif args.cmd == "authored":
+        cmd_authored(args)
+    elif args.cmd == "cache-sync":
+        cmd_cache_sync(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# Persistent GPU-local official WhatsApp Web service and structured zero-receipt CLI.
+set -euo pipefail
+umask 077
+
+if [[ "$(hostname -s)" != research-gpu-01 ]]; then
+  echo 'This entry point is for research-gpu-01.' >&2
+  exit 2
+fi
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+unit=channel-gpu-whatsapp
+root="${ZONE_CHANNEL_ROOT:-$HOME/pro/lab/zone-channel-ingest}"
+profile="$root/whatsapp-web"
+endpoint="${ZONE_GPU_WHATSAPP_CDP:-http://127.0.0.1:9225}"
+cdp_helper="$script_dir/channel-gpu-whatsapp-cdp.cjs"
+
+resolve_node_bin() {
+  local cand
+  for cand in \
+    "${ZONE_GPU_WHATSAPP_NODE:-}" \
+    "$HOME/.local/bin/node" \
+    "$HOME/pro/lab/tools/node-v24.21.0/bin/node" \
+    "$(command -v node 2>/dev/null || true)" \
+    "/usr/bin/node"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  echo "Missing required node runtime (>=20) for GPU WhatsApp CDP helper." >&2
+  return 127
+}
+node_bin="$(resolve_node_bin)"
+
+# Desktop and SSH shells may inherit an XRDP session bus or no bus rather than the user manager bus.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  channel-gpu-whatsapp [open|start|restart|stop|status|health|maintain]
+  channel-gpu-whatsapp auth status
+  channel-gpu-whatsapp chats [list] [--query TEXT] [--limit N]
+  channel-gpu-whatsapp messages list [--chat JID] [--after TS] [--before TS] [--limit N]
+  channel-gpu-whatsapp messages search <QUERY> [--chat JID] [--limit N]
+  channel-gpu-whatsapp messages context --chat JID --id MSG_ID [--before N] [--after N]
+  channel-gpu-whatsapp search [--query TEXT | <QUERY>] [--limit N]
+  channel-gpu-whatsapp send --approved --to JID_OR_E164_OR_self < private-message.txt
+  channel-gpu-whatsapp control <PLAYWRIGHT_CLI_COMMAND...>
+EOF
+}
+
+resolve_x11_display() {
+  local candidate num xauth="${XAUTHORITY:-$HOME/.Xauthority}"
+  if [[ -n "${DISPLAY:-}" ]]; then
+    num="${DISPLAY#:}"
+    num="${num%%.*}"
+    if [[ -S "/tmp/.X11-unix/X$num" ]]; then
+      printf '%s\t%s\n' "$DISPLAY" "$xauth"
+      return 0
+    fi
+  fi
+
+  # Prefer retained GPU desktop :15 when owned by current user, else any active user Xorg session
+  if [[ -S /tmp/.X11-unix/X15 ]] && pgrep -u "$USER" -f 'Xorg :15( |$)' >/dev/null 2>&1; then
+    printf ':15\t%s\n' "$HOME/.Xauthority"
+    return 0
+  fi
+
+  candidate="$(ps -u "$USER" -o args= | awk '/Xorg :[0-9]+/ {for (i=1;i<=NF;i++) if ($i ~ /^:[0-9]+$/) {print $i; exit}}')"
+  if [[ -n "$candidate" ]]; then
+    num="${candidate#:}"
+    if [[ -S "/tmp/.X11-unix/X$num" ]]; then
+      printf '%s\t%s\n' "$candidate" "$HOME/.Xauthority"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+cleanup_stale_profile_locks() {
+  # Only clear Singleton* symlinks if zero live chrome processes reference this profile dir.
+  if ! pgrep -u "$USER" -f -- "--user-data-dir=$profile( |$)" >/dev/null 2>&1; then
+    rm -f -- "$profile/SingletonLock" "$profile/SingletonCookie" "$profile/SingletonSocket"
+  fi
+}
+
+wait_for_cdp() {
+  local attempts="${1:-40}" i
+  for ((i = 0; i < attempts; i++)); do
+    if curl -fsS --max-time 2 "$endpoint/json/version" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+ensure_service_installed() {
+  local user_unit_dir="$HOME/.config/systemd/user"
+  local src_unit_dir="$HOME/pro/botfiles/systemd/user"
+  if [[ -f "$src_unit_dir/$unit.service" && ! -f "$user_unit_dir/$unit.service" ]]; then
+    install -d -m 755 "$user_unit_dir"
+    install -m 644 "$src_unit_dir/$unit.service" "$user_unit_dir/$unit.service"
+    systemctl --user daemon-reload
+    systemctl --user enable "$unit.service" >/dev/null 2>&1 || true
+  fi
+}
+
+ensure_running() {
+  if systemctl --user is-active --quiet "$unit.service" && curl -fsS --max-time 2 "$endpoint/json/version" >/dev/null 2>&1; then
+    return 0
+  fi
+  ensure_service_installed
+  systemctl --user start "$unit.service"
+  if ! wait_for_cdp 60; then
+    echo "GPU WhatsApp browser started, but CDP endpoint $endpoint did not become ready." >&2
+    exit 69
+  fi
+}
+
+case "${1:-open}" in
+  run-browser)
+    # Foreground entrypoint invoked by ~/.config/systemd/user/channel-gpu-whatsapp.service
+    install -d -m 700 "$root" "$profile"
+    cleanup_stale_profile_locks
+    xvfb_pid=""
+    cleanup_xvfb() {
+      if [[ -n "$xvfb_pid" ]]; then
+        kill "$xvfb_pid" 2>/dev/null || true
+      fi
+    }
+    trap cleanup_xvfb EXIT INT TERM
+
+    if resolved="$(resolve_x11_display)"; then
+      export DISPLAY="${resolved%%$'\t'*}"
+      export XAUTHORITY="${resolved#*$'\t'}"
+    else
+      export DISPLAY=":58"
+      unset XAUTHORITY || true
+      /usr/bin/Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp >/dev/null 2>&1 &
+      xvfb_pid=$!
+      sleep 0.5
+    fi
+
+    exec /usr/bin/google-chrome \
+      --user-data-dir="$profile" \
+      --no-first-run \
+      --no-default-browser-check \
+      --disable-breakpad \
+      --disable-background-networking \
+      --remote-debugging-address=127.0.0.1 \
+      --remote-debugging-port=9225 \
+      "https://web.whatsapp.com/"
+    ;;
+  open|start)
+    ensure_running
+    printf 'Dedicated Chrome active (%s.service). Browser control: %s\n' "$unit" "$endpoint"
+    ;;
+  restart)
+    ensure_service_installed
+    systemctl --user restart "$unit.service"
+    if ! wait_for_cdp 60; then
+      echo "Restarted $unit.service, but CDP endpoint $endpoint did not become ready." >&2
+      exit 69
+    fi
+    printf 'Dedicated Chrome restarted (%s.service). Browser control: %s\n' "$unit" "$endpoint"
+    ;;
+  probe)
+    ensure_running
+    exec "$node_bin" "$cdp_helper" health
+    ;;
+  status)
+    systemctl --user is-active "$unit.service"
+    curl -fsS --max-time 3 "$endpoint/json/version" >/dev/null
+    printf 'Browser control: %s\n' "$endpoint"
+    exec "$node_bin" "$cdp_helper" health
+    ;;
+  health)
+    ensure_running
+    shift
+    exec "$node_bin" "$cdp_helper" health "$@"
+    ;;
+  auth|chats|messages|search|send)
+    ensure_running
+    exec "$node_bin" "$cdp_helper" "$@"
+    ;;
+  maintain|doctor)
+    if systemctl --user is-active --quiet "$unit.service"; then
+      shift
+      exec "$node_bin" "$cdp_helper" maintain "$@"
+    fi
+    ;;
+  control)
+    ensure_running
+    shift
+    scratch="$root/whatsapp-control"
+    install -d -m 700 "$scratch" "$scratch/.playwright-cli"
+    chmod 700 "$scratch/.playwright-cli" 2>/dev/null || true
+    cd "$scratch"
+    playwright="$root/tools/playwright-cli/0.1.24/node_modules/.bin/playwright-cli"
+    if [[ ${1:-} == clean ]]; then
+      rm -rf -- "$scratch/.playwright-cli"
+      install -d -m 700 "$scratch/.playwright-cli"
+      exit 0
+    fi
+    if [[ ${1:-} == attach ]]; then
+      exec "$playwright" attach --cdp "$endpoint" --session gpu-whatsapp
+    fi
+    exec "$playwright" -s=gpu-whatsapp "$@"
+    ;;
+  stop)
+    systemctl --user stop "$unit.service"
+    rm -f -- "$root/whatsapp-control/.playwright-cli"/page-* "$root/whatsapp-control/.playwright-cli"/console-* 2>/dev/null || true
+    ;;
+  -h|--help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

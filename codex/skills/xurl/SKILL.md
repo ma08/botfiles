@@ -1,6 +1,6 @@
 ---
 name: xurl
-description: Use the xurl CLI for authenticated X/Twitter API work, including reading posts, searching, checking timelines and mentions, inspecting followers/following, posting, replying, quoting, sending DMs, uploading media, and using raw X API v2 endpoints. Use when the user asks to interact with X/Twitter through xurl or needs raw/unsupported X API workflows. Prefer the birdclaw skill first for cache-backed follower/following analysis, unfollower checks, mutuals, non-mutual following, top followers, and leadgen exports.
+description: Use the xurl CLI (v1.3.4) for official X/Twitter API v2 authentication, raw/unsupported X API v2 endpoints, and explicitly approved social write actions. Always prefer the `birdclaw` skill (`channel-x` + `birdclaw v0.18.0` + free GPU browser transport) first for reading posts/threads, searching discourse, bookmarks, own posts, and follower/following analysis so agents query local SQLite/FTS5 cache first and avoid unnecessary X API spend.
 ---
 
 # xurl
@@ -11,7 +11,7 @@ Source basis: `xdevplatform/xurl` `SKILL.md` on `main` at commit `1a17984e820546
 
 ## Mandatory Safety
 
-- Prefer the `birdclaw` skill over direct `xurl` for follower/following analysis, unfollower checks, mutuals, non-mutual following, top followers, and leadgen exports whenever Birdclaw can answer from cache or its explicit sync workflow.
+- **Cache-first & free browser-first priority:** Prefer the `birdclaw` skill (`channel-x` and `birdclaw v0.18.0`) over direct `xurl` for reading posts/threads, searching discourse, bookmarks, own posts, follower/following analysis, unfollower checks, mutuals, and leadgen exports. Use direct `xurl` only for OAuth troubleshooting, X API v2 endpoints not covered by `channel-x` / `birdclaw`, user-requested raw API calls, or explicitly approved write actions.
 - Never read, print, parse, summarize, upload, or send `~/.xurl` or copies of it to model context.
 - Never ask the user to paste credentials, tokens, client IDs, client secrets, or app secrets into chat.
 - Never run auth or app-registration commands with inline secret flags in an agent session.
@@ -20,23 +20,16 @@ Source basis: `xdevplatform/xurl` `SKILL.md` on `main` at commit `1a17984e820546
 - Default to read-only commands. Ask for explicit user approval before any write or social action: post, reply, quote, delete, like, unlike, repost, unrepost, bookmark, unbookmark, follow, unfollow, block, unblock, mute, unmute, DM, media upload, or webhook mutation.
 - Prefer dry-run or preview text before write actions when xurl does not provide a native dry-run.
 
-## Local Setup Notes
+## Local Setup Notes (`research-gpu-01`, `sourya-mac`, `research-cpu-01`)
 
-On `Azure-A100-GPU-VM`, `ZON-153` verified a working setup:
+Standardized across all three hosts (`ZON-505`):
 
-- `xurl version` reports `xurl 1.1.0`.
+- `xurl version` reports `xurl 1.3.4` (`~/.local/bin/xurl`, loaded via `.botenv`).
 - `xurl auth status` is safe to run and should be the first check.
-- `self-x-app` is the intended active app, with OAuth2 user `curious_queue`.
-- The OAuth callback redirect URI is `http://localhost:8080/callback`.
-
-If re-authentication is needed on an SSH VM, do not inline secrets. The prior working pattern was:
-
-1. Confirm the user wants to run OAuth.
-2. Check what owns local port `8080`.
-3. Stop any conflicting service only with explicit approval.
-4. Use a browser bridge or tunnel so the browser reaches the VM callback listener.
-5. Have the user complete the browser approval manually.
-6. Close tunnels and restore services afterward.
+- `self-x-app` is the intended active app, with OAuth2 user `curious_queue` and callback redirect URI `http://localhost:8080/callback`.
+- Each machine has a sealed human-run helper at `~/pro/x_api_install/login-xurl.sh` (reading `~/pro/x_api_install/.env` mode `0600` outside agent context):
+  - Local GUI desktop terminal (Mac or GPU Desktop `:15` when port `8080` is free): `~/pro/x_api_install/login-xurl.sh`
+  - Remote/headless SSH terminal (no tunnel required in `xurl 1.3.4`): `~/pro/x_api_install/login-xurl.sh --headless` (prints authorization URL for manual browser approval and redirect-URL paste-back).
 
 ## Authentication Checks
 

@@ -10,7 +10,9 @@ zone_channel_ensure_dirs
 
 used="$(zone_channel_usage_bytes)"
 cap="$ZONE_CHANNEL_STORAGE_CAP_BYTES"
+host_short="$(hostname -s)"
 
+echo "host=$host_short"
 echo "root=$ZONE_CHANNEL_ROOT"
 echo "usage=$(zone_channel_human_bytes "$used")"
 echo "cap=$(zone_channel_human_bytes "$cap")"
@@ -21,7 +23,16 @@ echo "linkedin_store=$ZONE_CHANNEL_LINKEDIN_STORE"
 echo "linkedin_chrome_profile=$ZONE_CHANNEL_LINKEDIN_CHROME_PROFILE"
 echo
 
-if command -v wacli >/dev/null 2>&1; then
+if [[ "$host_short" == "research-gpu-01" ]]; then
+  echo "gpu_whatsapp_mode=local-whatsapp-web-cdp"
+  if "$script_dir/channel-gpu-whatsapp" health >"$ZONE_CHANNEL_SCRATCH_DIR/.gpu-wa-health.json" 2>/dev/null; then
+    jq -r '.data | "gpu_whatsapp_authenticated=\(.authenticated)\ngpu_whatsapp_connected=\(.connected)\ngpu_whatsapp_socket=\(.socket_state)\ngpu_whatsapp_chats=\(.chat_count)\ngpu_whatsapp_latest_ts=\(.latest_message_ts // "unknown")"' \
+      "$ZONE_CHANNEL_SCRATCH_DIR/.gpu-wa-health.json" || true
+  else
+    echo "gpu_whatsapp_authenticated=false"
+  fi
+  rm -f -- "$ZONE_CHANNEL_SCRATCH_DIR/.gpu-wa-health.json"
+elif command -v wacli >/dev/null 2>&1; then
   wacli --version
   WACLI_STORE_DIR="$ZONE_CHANNEL_WACLI_STORE" wacli doctor || true
 else
@@ -37,7 +48,21 @@ fi
 
 if [[ -f "$ZONE_CHANNEL_IMESSAGE_DB" ]]; then
   echo "imessage_db_present=true"
-  sqlite3 "$ZONE_CHANNEL_IMESSAGE_DB" 'pragma quick_check;' || true
+  if command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$ZONE_CHANNEL_IMESSAGE_DB" 'pragma quick_check;' || true
+  else
+    /usr/bin/python3 - "$ZONE_CHANNEL_IMESSAGE_DB" <<'PY' || true
+import sqlite3, sys
+from pathlib import Path
+uri = Path(sys.argv[1]).as_uri() + "?mode=ro&immutable=1"
+with sqlite3.connect(uri, uri=True) as db:
+    for (row,) in db.execute("PRAGMA quick_check"):
+        print(row)
+PY
+  fi
+  if [[ "$host_short" == "research-gpu-01" && -x "$script_dir/channel-gpu-imessage" ]]; then
+    "$script_dir/channel-gpu-imessage" status || true
+  fi
 else
   echo "imessage_db_present=false"
 fi
@@ -52,5 +77,16 @@ fi
 if zone_channel_linkedin_playwright_present; then
   echo "linkedin_playwright=installed"
 else
-  echo "linkedin_playwright=missing"
+  echo "linkedin_playwright=missing (collector-hosted on $ZONE_CHANNEL_COLLECTOR_HOST)"
+fi
+
+echo
+if [[ -x "$script_dir/channel-x" ]]; then
+  if "$script_dir/channel-x" health >"$ZONE_CHANNEL_SCRATCH_DIR/.x-health.json" 2>/dev/null; then
+    jq -r '"x_birdclaw_version=\(.birdclawVersion)\nx_xurl_version=\(.xurlVersion)\nx_cached_tweets=\(.counts.tweets // 0)\nx_cached_bookmarks=\(.counts.bookmarks // 0)\nx_cached_follow_edges=\(.counts.follow_edges // 0)\nx_browser_authenticated=\(.browserTransport.authenticated // false)\nx_xurl_oauth2=\(.xurlConfiguredOAuth2)"' \
+      "$ZONE_CHANNEL_SCRATCH_DIR/.x-health.json" || true
+  else
+    echo "x_health=failed"
+  fi
+  rm -f -- "$ZONE_CHANNEL_SCRATCH_DIR/.x-health.json"
 fi

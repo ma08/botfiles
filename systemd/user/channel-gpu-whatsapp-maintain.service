@@ -1,0 +1,8 @@
+[Unit]
+Description=Periodic housekeeping for GPU WhatsApp Web modal and scratch state
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=45
+ExecStart=%h/pro/botfiles/bin/channel-gpu-whatsapp maintain --quiet

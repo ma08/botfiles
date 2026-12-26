@@ -20,9 +20,20 @@ fi
 
 zone_channel_sync_audit "whatsapp" "start" "$@"
 
+sync_log="$(mktemp "$ZONE_CHANNEL_SCRATCH_DIR/wacli-sync.XXXXXX")"
+trap 'rm -f -- "$sync_log"' EXIT
+
+sync_rc=0
 WACLI_STORE_DIR="$ZONE_CHANNEL_WACLI_STORE" \
 WACLI_SYNC_MAX_DB_SIZE="$ZONE_CHANNEL_WACLI_MAX_DB_SIZE" \
-  wacli --store "$ZONE_CHANNEL_WACLI_STORE" "$@"
+  wacli --store "$ZONE_CHANNEL_WACLI_STORE" "$@" 2>&1 | tee "$sync_log" || sync_rc=$?
+
+# wacli sync --once --idle-exit can exit 0 even when WhatsApp rejects connection (e.g. 405 Client outdated).
+if (( sync_rc != 0 )) || grep -Fq 'Client outdated (405)' "$sync_log" || ! grep -Fq 'Connected.' "$sync_log"; then
+  zone_channel_sync_audit "whatsapp" "failed" "$@"
+  echo "channel-whatsapp-sync failed (rc=$sync_rc); check wacli version and auth status." >&2
+  exit "$(( sync_rc != 0 ? sync_rc : 69 ))"
+fi
 
 zone_channel_check_cap
 zone_channel_sync_audit "whatsapp" "finished" "$@"

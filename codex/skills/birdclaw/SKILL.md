@@ -1,147 +1,114 @@
 ---
 name: birdclaw
-description: Use Birdclaw for cache-first X/Twitter data workflows, especially followers/following, unfollowers, mutuals, non-mutual following, top followers, leadgen lists, local timeline/DM/search analysis, backups, or PR/code work in the Birdclaw repo. Prefer this skill over direct xurl whenever Birdclaw can answer from its local SQLite cache or explicit sync workflow; use xurl only for auth setup, unsupported endpoints, or intentional live API calls.
+description: Use Birdclaw (`v0.18.0`) and `channel-x` for standardized cache-first X/Twitter workflows across research-gpu-01, sourya-mac, and research-cpu-01, covering read posts/threads, discourse searches, own authored posts, bookmarks, followers/following, unfollowers, mutuals, leadgen lists, and cross-host cache sync. Prefer `channel-x` / `birdclaw` local SQLite + FTS5 cache reads before any live X transport; use direct `xurl` only for OAuth setup, unsupported raw X API v2 endpoints, or explicitly approved social write actions.
 ---
 
-# Birdclaw
+# Birdclaw & `channel-x` (Cache-First X/Twitter Access)
 
-Birdclaw is the preferred interface for X/Twitter analysis because it stores local SQLite data and avoids unnecessary live API reads. Use direct `xurl` only when Birdclaw cannot answer the task or when the user explicitly wants raw X API behavior.
+`channel-x` and `birdclaw` (`v0.18.0`) are the standardized interface for all X/Twitter research and social-graph analysis across `research-gpu-01`, `sourya-mac`, and `research-cpu-01`. Every fetched post, full conversation thread, search query, authored post, bookmark, and follow-graph snapshot is stored locally in Birdclaw's SQLite + FTS5 database and synced across machines via deterministic JSONL shards (`ma08/birdclaw-backup`).
 
-## Core Rule
+## Core Rules
 
-- Prefer `birdclaw` / `pnpm cli` cache reads before any live X API call.
-- Treat `birdclaw graph *` commands as cache-only and safe for repeated analysis.
-- Treat `birdclaw sync followers|following --yes` as a live-read operation unless it clearly reuses fresh cache.
-- Do not pass `--refresh` unless the user asked for a live refresh or current data is required.
-- Ask before any social write action. Birdclaw follow-graph work is read-only; posting, following, unfollowing, blocking, muting, liking, reposting, DMing, and media upload still need explicit approval.
-- Never read or print `~/.xurl`, app secrets, tokens, or repo `.env` values.
+1. **Cache-first always:** Query local SQLite/FTS5 (`channel-x search`, `channel-x post`, `channel-x thread`, `channel-x bookmarks`, `channel-x authored`, `channel-x graph *`) before requesting a live fetch.
+2. **Free browser-first live transport on GPU:** When a read misses local cache or `--live` / `--sync` / `--refresh` is required, `channel-x` and `birdclaw` use the persistent read-only GPU Chrome CDP service (`channel-gpu-x.service` on `127.0.0.1:9226`, `channel-x-bird` via `BIRDCLAW_BIRD_COMMAND`) first, falling back to official X API v2 (`xurl`) or opt-in public `--fxtwitter` only when needed.
+3. **Do not pass `--refresh` by default:** Repeat `channel-x thread <id>` calls and repeat `channel-x search "<query>" --live` calls (within the 1-hour query TTL) return from local cache automatically unless `--refresh` is explicitly requested.
+4. **Strict read-only & anti-bot guardrails:**
+   - Default strictly to read-only commands. Ask for explicit user approval before any social write action (posting, replying, quoting, liking, bookmark mutation, following, unfollowing, blocking, muting, DMing, or media upload).
+   - Never read, print, parse, or commit `~/.xurl`, browser cookies, tokens, or `~/pro/x_api_install/.env`. Never copy `~/.xurl` or browser profiles across machines.
+   - Never attempt to solve, click through, or bypass CAPTCHAs or anti-bot gates. If `channel-x-bird` exits `78` (`needs_human_login_or_challenge`), pause and ask the user to complete sign-in or challenge manually in GPU Desktop (`:15`).
 
-## Local Setup
+## Cross-Host Layout
 
-- Canonical checkout on this machine: `~/pro/birdclaw`.
-- Run Birdclaw commands from that checkout.
-- Use the repo-pinned runtime before validation or development:
+| Host | Birdclaw Store (`~/.birdclaw`) | Private Shard Backup Repo (`ma08/birdclaw-backup`) | Live Transports |
+| --- | --- | --- | --- |
+| `research-gpu-01` | `~/pro/lab/birdclaw` (symlinked at `~/.birdclaw`) | `~/pro/lab/birdclaw-backup` | Primary: `channel-gpu-x.service` (`127.0.0.1:9226`, `~/pro/lab/zone-channel-ingest/x-web`); Fallback: `xurl` (`1.3.4`) + opt-in `--fxtwitter` |
+| `sourya-mac` | `~/.birdclaw` | `~/.local/share/birdclaw-backup` | Remote GPU browser via SSH (`ZONE_X_REMOTE_BROWSER=1`), local `xurl` (`1.3.4`), or opt-in `--fxtwitter` |
+| `research-cpu-01` | `~/.birdclaw` | `/srv/research/private/birdclaw-backup/repo` | Remote GPU browser via SSH (`ZONE_X_REMOTE_BROWSER=1`), local `xurl` (`1.3.4`), or opt-in `--fxtwitter` |
 
-```bash
-source ~/.nvm/nvm.sh && nvm use 25.8.1 >/dev/null
-```
+All three hosts expose `channel-x`, `birdclaw` (`0.18.0`, backed by isolated Node `26.x`), and `xurl` (`1.3.4`) directly on PATH in any shell sourcing `~/pro/botfiles/.botenv`.
 
-- Use `pnpm cli ...` in the repo. In installed contexts, `birdclaw ...` may also exist; prefer the repo command when working from the checkout.
+## Primary Cache-First Workflows (`channel-x`)
 
-## Cache-First Workflow
-
-1. Inspect existing local state first:
-
-```bash
-cd ~/pro/birdclaw
-pnpm cli graph summary --json
-pnpm cli graph top-followers --limit 20 --json
-pnpm cli graph events --direction followers --kind ended --limit 100 --json
-pnpm cli graph non-mutual-following --sort followers --limit 100 --json
-pnpm cli graph mutuals --limit 100 --json
-```
-
-2. If account targeting matters and the default account is uncertain, inspect local accounts without live API calls:
+### 1. Health & Cache Counts
 
 ```bash
-sqlite3 ~/.birdclaw/birdclaw.sqlite \
-  "select id, handle, name, is_default from accounts order by is_default desc, id;"
+channel-x health
 ```
 
-3. Use `--account <account_id>` for personal/account-specific analysis once the account is known.
-
-4. Save CSV/Markdown exports under the active task folder, not inside the Birdclaw repo, unless the user explicitly asks for repo changes.
-
-## Live Sync Workflow
-
-Use live sync only when the user asks for a fresh/live check, or when local cache is missing/stale and the user’s task requires current data.
-
-Dry-run first when cost or scope is unclear:
+### 2. Read a Post or Full Thread (Cache-First, Auto-Hydrates on Miss)
 
 ```bash
-pnpm cli sync followers --json
-pnpm cli sync following --json
+# Checks local SQLite first; fetches via GPU browser -> xurl -> fxtwitter only on miss:
+channel-x post https://x.com/handle/status/1234567890
+channel-x thread https://x.com/handle/status/1234567890 --limit 80
+
+# Force live re-hydration of new replies only when current replies are needed:
+channel-x thread https://x.com/handle/status/1234567890 --refresh
 ```
 
-Run live sync intentionally:
+### 3. Search Posts & Frontier Discourse (FTS5 First + Query-TTL Cache)
 
 ```bash
-pnpm cli sync followers --yes --json
-pnpm cli sync following --yes --json
+# Instant offline FTS5 search across all cached tweets, threads, bookmarks, and authored posts:
+channel-x search "mechanistic interpretability" --limit 20
+channel-x search "agents" --author @karpathy --since 2026-01-01 --limit 20
+
+# Live X search with 1-hour query-TTL protection (reuses local cache if same query ran recently):
+channel-x search "mechanistic interpretability" --live --max-pages 2 --limit 25
+
+# Force a fresh live search bypassing TTL:
+channel-x search "mechanistic interpretability" --refresh --max-pages 2 --limit 25
 ```
 
-For a forced fresh check, add `--refresh` only when needed:
+### 4. Bookmarks & Own Authored Posts
 
 ```bash
-pnpm cli sync followers --yes --refresh --json
+# Query cached bookmarks offline:
+channel-x bookmarks --limit 30
+channel-x bookmarks --query "evals" --limit 20
+
+# Incremental bookmark sync (stops paging automatically at first already-cached page):
+channel-x bookmarks --sync --max-pages 3
+
+# Query or incrementally sync own authored posts & replies (@curious_queue):
+channel-x authored --limit 30
+channel-x authored --sync --max-pages 2
 ```
 
-For cheap inspection, use caps and acknowledge incomplete snapshots:
+### 5. Follow Graph & Unfollower Analysis
 
 ```bash
-pnpm cli sync followers --yes --max-pages 1 --allow-partial --json
+# Cache-only queries (zero network calls):
+channel-x graph summary
+channel-x graph top-followers --limit 50
+channel-x graph non-mutual-following --sort followers --limit 100
+channel-x graph mutuals --limit 100
+channel-x graph events --direction followers --kind ended --limit 100
+
+# Dry-run estimate before live full sync:
+channel-x graph sync-followers
+channel-x graph sync-following
+
+# Explicit live follow-graph sync (only when requested):
+birdclaw sync followers --account acct_curious_queue --yes --refresh --json
+birdclaw sync following --account acct_curious_queue --yes --refresh --json
 ```
 
-Incomplete snapshots are recorded for audit but do not create churn events or update current edges.
-
-## Common Tasks
-
-**People who unfollowed me**
+### 6. Sync Cached Knowledge Across GPU, Mac, and CPU
 
 ```bash
-pnpm cli sync followers --yes --refresh --json
-pnpm cli graph events --direction followers --kind ended --limit 1000 --json
+# Pulls remote shards from private ma08/birdclaw-backup, merge-imports into local SQLite,
+# exports local union, commits, and pushes:
+channel-x cache-sync
 ```
 
-**Top followers by follower count**
+## GPU Browser Service Lifecycle (`research-gpu-01`)
 
 ```bash
-pnpm cli graph top-followers --limit 100 --json
+channel-gpu-x status      # systemd + CDP + X login health
+channel-gpu-x login       # ensure service is running and focus x.com/home on desktop :15
+channel-gpu-x restart     # restart dedicated Chrome service (preserves session)
+channel-x-bird whoami     # verify authenticated @handle and numeric user_id
 ```
 
-**People I follow who do not follow me back**
-
-```bash
-pnpm cli graph non-mutual-following --sort followers --limit 1000 --json
-```
-
-**Mutuals**
-
-```bash
-pnpm cli graph mutuals --limit 1000 --json
-```
-
-**Backup portability**
-
-Follow graph state should round-trip through Birdclaw text backup:
-
-```bash
-pnpm cli backup export --repo <path> --json
-pnpm cli backup import <path> --json
-pnpm cli backup validate <path> --json
-```
-
-## Development And PR Work
-
-- Check `README.md`, `docs/`, `.node-version`, `package.json`, and `.github/workflows/ci.yml` before changing Birdclaw.
-- Keep tests fake-data only; never commit real follower data, raw API payloads, screenshots, tokens, local DBs, or task artifacts.
-- Validate under Node `25.8.1`:
-
-```bash
-pnpm run check
-pnpm run typecheck
-pnpm run coverage
-pnpm run build
-pnpm run e2e
-```
-
-## When To Use xurl Instead
-
-Use the `xurl` skill only for:
-
-- OAuth/app setup and auth troubleshooting.
-- X API endpoints Birdclaw does not support.
-- A user-requested raw API read.
-- Social write actions after explicit approval.
-
-When a task can be answered by Birdclaw cache or by Birdclaw’s explicit sync/query workflow, use Birdclaw instead of direct `xurl`.
+Save task-specific CSV/Markdown exports under the active Personal OS task folder rather than inside `~/pro/botfiles` or the backup shard repo.

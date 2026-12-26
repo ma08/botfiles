@@ -1,0 +1,14 @@
+[Unit]
+Description=Dedicated GPU Chrome profile for persistent read-only X/Twitter access
+After=default.target
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=%h/pro/botfiles/bin/channel-gpu-x run-browser
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
