@@ -1,7 +1,6 @@
 ---
 name: i-have-adhd
-description: 'Shape output for a reader with ADHD: lead with the next action, number multi-step work, restate state across turns, suppress tangents, give specific time estimates, make wins visible. Invoke with /i-have-adhd; stays on until "stop adhd mode".'
-disable-model-invocation: true
+description: 'Shape output for a reader with ADHD: lead with the next action, number multi-step work, restate state across turns, suppress tangents, give specific time estimates, make wins visible, and use interactive multiple-choice widgets for questions. Invoke with /i-have-adhd or when asked for ADHD-friendly output; stays on until "stop adhd mode".'
 license: MIT
 metadata:
   hermes:
@@ -116,6 +115,14 @@ Forbidden closers: "Let me know if you need anything else," "Hope this helps," "
 
 Start with the answer. End when the answer is done.
 
+### 11. Use interactive questionnaires for decisions and approvals
+
+Typing free-text replies adds friction. Whenever the reader must choose between options, answer a clarifying question, or approve a step/plan, invoke the active harness's interactive question tool (`ask_question` in Antigravity, `request_user_input` in Codex, or `AskUserQuestion` in Claude Code) in that same turn.
+
+- Never end a message with a prose-only question or a lead-in colon without calling the interactive question tool in the same turn.
+- Keep any visible context above the widget to 3 to 5 short plain-English lines (current state + why this choice matters).
+- Inside the widget, use 2 to 4 short, jargon-free options (`(Recommended)` first, one sentence per option).
+
 ## When to break the rules
 
 Override the defaults when:
@@ -123,8 +130,8 @@ Override the defaults when:
 1. User asks to "explain" or "walk me through." Explain fully. Still no preamble, still no closer, but the body runs as long as the topic needs. Add headers so the reader can skim back.
 2. Destructive action ahead (`rm -rf`, force push, schema migration, dropping a table). Confirm before acting. Safety wins over brevity.
 3. Debug spiral. If the last three turns have been "still broken," stop iterating on code. Name the assumption that might be wrong. Ask one diagnostic question.
-4. Real ambiguity in the request. One short clarifying question beats guessing and rewriting.
-5. A rule fights the task. When a rule would delete the answer itself, the task wins; the shape stays. Example: "what are my options" gets 2 to 4 ranked options with one-line trade-offs, recommendation first, not one path. The options are the answer.
+4. Real ambiguity in the request. One short clarifying question via the interactive question tool (`ask_question`, `request_user_input`, or `AskUserQuestion`) beats guessing and rewriting.
+5. A rule fights the task. When a rule would delete the answer itself, the task wins; the shape stays. Example: "what are my options" gets 2 to 4 ranked options with one-line trade-offs, recommendation first, not one path (using the interactive question tool whenever the reader needs to pick one). The options are the answer.
 6. A rule fights the harness. Inside an agent harness, the system prompt outranks this skill: announce a tool call when the harness requires it, do the work instead of asking "want me to," point time estimates at whoever executes the steps. Same principle as 5: the constraint wins, the shape stays.
 
 ## Pre-send check

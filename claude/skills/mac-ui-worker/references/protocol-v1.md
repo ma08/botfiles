@@ -562,14 +562,17 @@ terminal_boundary: <exact-stop-boundary>
 After attempting the callback, add this field to the worker's own copy:
 
 ```yaml
-callback_delivery: sent | failed
+callback_delivery: sent | failed | unknown
 ```
 
 Never claim success from a click or keystroke alone. Use visible post-action
 state or a requested confirmation signal. Do not include routine checkpoint
 transcripts, credential values, or unrelated context in the source receipt. If
-a callback send fails twice, leave the full receipt in the worker so the source
-can recover it by exact task ID.
+a callback result is ambiguous, read the exact source task for the matching
+`job_id` and receipt before retrying. Retry at most once and only when readback
+proves non-delivery. If readback is unavailable, set `callback_delivery` to
+`unknown`, leave the full receipt in the worker, and do not retry blindly. The
+source can recover it by exact task ID.
 
 ## Computer Use boundary, timeouts, and data limits
 

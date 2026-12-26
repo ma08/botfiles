@@ -1,6 +1,6 @@
 ---
 name: colab-operator
-description: Operate Google Colab GPU/TPU runtimes from any coding agent via `colab-account` and `google-colab-cli`. Use when provisioning remote Colab GPUs or TPUs (`T4`, `L4`, `G4`, `A100`, `v5e1`, `v6e1`), running Python scripts or notebooks remotely, checking compute-unit balance (`ccu-info`), transferring files, or cleaning up Colab sessions across Codex, Claude Code, and Antigravity.
+description: Operate Google Colab GPU/TPU runtimes from any coding agent via `colab-account` and `google-colab-cli`. Use when provisioning remote Colab GPUs or TPUs (`T4`, `L4`, `G4`, `A100`, `H100`, `v5e1`, `v6e1`), running Python scripts or notebooks remotely, checking compute-unit balance (`ccu-info`), transferring files, or cleaning up Colab sessions across Codex, Claude Code, and Antigravity.
 ---
 
 # Colab Operator (`colab-account` + `google-colab-cli`)
@@ -12,7 +12,7 @@ Operate remote Google Colab runtimes non-interactively across Codex, Claude Code
 Bare `colab` defaults to `--auth=oauth2`, which uses Linux SecretService / macOS Keychain (blocking or failing in headless/SSH agent sessions), or `--auth=adc` against global `~/.config/gcloud/application_default_credentials.json`.
 
 Instead, always invoke `colab-account <alias> ...`:
-- **Default personal account**: `personal` (`<personal-email>`, Google One AI Pro 5TB).
+- **Default personal account**: `personal` (`<personal-email>`, Google One AI Ultra).
 - **Isolated credentials**: `~/.config/colab-cli/accounts/<alias>.json` (`0600`), routed via `GOOGLE_APPLICATION_CREDENTIALS` and `--auth=adc`. Never touches existing machine `gcloud` configs or work accounts.
 - **Isolated session state**: `~/.config/colab-cli/account-state/<alias>/sessions.json`.
 - **List configured aliases**: `colab-account --list`
@@ -35,13 +35,13 @@ colab-account personal sessions      # List live server-side assignments (auto-p
   - **TPU workloads** (`v5e1`, `v6e1`) unavailable locally.
   - Disposable, isolated experiments, quick Colab notebook compatibility checks, or overflow capacity when local GPUs are busy.
 
-## Verified Account Entitlements (`<personal-email>`, Google One AI Pro 5TB)
+## Verified Account Entitlements (`<personal-email>`, Google One AI Ultra)
 
-Observed baseline on 2026-11-25 (`500.00` monthly CCU balance):
-- **Eligible GPUs**: `T4` (`1.24 CCU/hr`, 15 GB VRAM, 2 vCPU / 12.7 GiB RAM), `L4` (`2.33 CCU/hr`, 22.5 GB VRAM, 12 vCPU / 53 GiB RAM), `G4`, `A100` (`G4` and `A100` are tier-eligible; allocation depends on real-time regional pool capacity and may return `503 Service Unavailable` when busy).
+Observed on 2026-12-05 (`1378.90` CCU balance after upgrading from AI Pro `500.00`):
+- **Eligible GPUs**: `H100`, `A100`, `G4`, `L4` (`2.33 CCU/hr`, 22.5 GB VRAM, 12 vCPU / 53 GiB RAM), `T4` (`1.24 CCU/hr`, 15 GB VRAM, 2 vCPU / 12.7 GiB RAM). `H100` is unlocked on AI Ultra (`ineligibleGpus` removed; `GET /tun/m/assign` returns `200 OK`). High-demand tiers (`H100`, `A100`, `G4`) depend on real-time regional pool capacity and can return `503 Service Unavailable` when busy.
 - **Eligible TPUs**: `V5E1`, `V6E1`.
-- **Ineligible GPUs**: `H100` (listed in `ineligibleGpus`; backend returns `400 Bad Request`).
-- **Unsupported flags**: `--high-mem` may require Colab Pro+ or be ignored for single-shape accelerators (`L4`, `v5e1`, `v6e1`).
+- **Ineligible GPUs**: None reported (`ineligibleGpus` absent on AI Ultra).
+- **Machine shapes**: `--high-mem` may still be ignored for single-shape accelerators (`L4`, `v5e1`, `v6e1`).
 
 ## Standard Execution Lifecycle (Agent-Safe)
 
@@ -50,10 +50,10 @@ In `google-colab-cli` `0.8.0`, `colab run` can occasionally hit an initial WebSo
 ### 1. Provision with an explicit session name
 ```bash
 colab-account personal new -s my-job --gpu T4
-# Supported --gpu: T4, L4, G4, A100 (H100 ineligible on AI Pro)
+# Supported --gpu: T4, L4, G4, A100, H100 (all unlocked on AI Ultra; subject to regional capacity)
 # Supported --tpu: v5e1, v6e1
 ```
-Always pass `-s <name>`. If `new` fails with `503 Service Unavailable` on `A100`/`G4`, fall back to `--gpu L4` or `--gpu T4`.
+Always pass `-s <name>`. If `new` fails with `503 Service Unavailable` on `H100`/`A100`/`G4`, fall back to `--gpu L4` or `--gpu T4`.
 
 ### 2. Run code (kernel state persists across `exec` calls)
 ```bash

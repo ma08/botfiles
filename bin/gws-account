@@ -32,17 +32,33 @@ chmod 700 "$state_dir"
 
 python3 - "$credentials_file" "$normalized_credentials" <<'PY'
 import json
+import os
 import pathlib
 import sys
+import tempfile
 
 source = pathlib.Path(sys.argv[1])
 dest = pathlib.Path(sys.argv[2])
 data = json.loads(source.read_text())
 
-# Normalize credential exports for file-based auth.
+# Normalize credential exports for file-based auth. Concurrent read commands
+# share this file: publish a complete mode-0600 replacement instead of exposing
+# the empty/partial interval from write_text().
 data.setdefault("token_uri", "https://oauth2.googleapis.com/token")
+serialized = json.dumps(data)
+try:
+    if dest.read_text() == serialized:
+        sys.exit(0)
+except FileNotFoundError:
+    pass
 
-dest.write_text(json.dumps(data))
+fd, temporary = tempfile.mkstemp(prefix=".credentials-", dir=dest.parent)
+try:
+    with os.fdopen(fd, "w") as stream:
+        stream.write(serialized)
+    os.replace(temporary, dest)
+finally:
+    pathlib.Path(temporary).unlink(missing_ok=True)
 PY
 
 chmod 600 "$normalized_credentials"

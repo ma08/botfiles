@@ -36,9 +36,11 @@ Before routing:
 1. Confirm the job genuinely requires visible Mac UI or the user explicitly
    requested one of the supported UI surfaces. Otherwise use a purpose-built
    connector, API, or CLI when it fully satisfies the request.
-2. Require native Codex Desktop project and task tools. The requester needs
-   project discovery, task creation, task reading or waiting, and task
-   messaging.
+2. Inventory the exact native Codex Desktop functions before routing. The
+   requester needs project discovery, task reading or waiting, and task
+   messaging. It also needs task creation only when no valid bound worker
+   exists. Read-side functions do not prove that creation or messaging is
+   available.
 3. Require exactly one declared top-level `surface`: `iab` or
    `computer-use`.
    Split a mixed workflow into successive serial jobs for the same worker.
@@ -50,6 +52,19 @@ Before routing:
    substitute Chrome, Playwright, generic web access, AppleScript,
    `osascript`, JXA, System Events, or synthetic input for the declared
    surface.
+6. If project, list, read, or wait functions exist but creation or messaging
+   is absent, report `read-side available; effectful task routing unavailable`,
+   not `no native Desktop transport`. Do not repeatedly discover or invoke an
+   absent function.
+7. Supported fallbacks for an absent effectful function are to continue from a
+   Mac-local Desktop source task that exposes it, or for the user to open the
+   exact worker and send the complete envelope manually. A manual handoff is
+   not source-delivered transport and must not be recorded as such.
+8. Give each send a unique `job_id`. If the native send returns `no handler`, a
+   migration error, or another ambiguous result, read the destination for that
+   exact job ID before any retry. Retry at most once and only after readback
+   proves non-delivery. Never build an unofficial app-server, socket, config,
+   SQLite, JSONL, or transcript bridge.
 
 ## Requester workflow
 
@@ -281,10 +296,12 @@ callback allowlist. Routine UI activity and waiting do not create callbacks.
 ### 5. Return and remain reusable
 
 - Build the sanitized terminal receipt defined by the protocol reference.
-- Send it once to the exact source task. If delivery fails, verify the stored
-  source identity and make one bounded retry.
+- Send it once to the exact source task. If the result is ambiguous, verify the
+  stored source identity and reconcile the exact `job_id` and receipt in the
+  source task before any retry. Retry at most once and only when readback proves
+  non-delivery. If readback is unavailable, do not retry blindly.
 - Mirror the receipt in the worker's own terminal response and add
-  `callback_delivery: sent|failed`.
+  `callback_delivery: sent|failed|unknown`.
 - State `mutations: none` or list each confirmed persistent mutation exactly.
 - End the current job after the receipt. Remain idle for the next serial job
   from the same source. Do not claim another source or self-archive.

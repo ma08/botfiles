@@ -15,8 +15,11 @@ approval trail.
 3. Use the active harness's interactive multiple-choice question tool
    (`ask_question` in Antigravity, `request_user_input` in Codex, or
    `AskUserQuestion` in Claude Code) for one focused decision at a time with 2-3
-   concrete options. Put the recommended option first, label it
-   `(Recommended)`, and explain its rationale and tradeoff in the description.
+   concrete, jargon-free options. Put the recommended option first, label it
+   `(Recommended)`, and keep each option to one short sentence covering rationale
+   and tradeoff. Always emit the interactive question tool call in the same turn
+   as any brief plain-English setup text; never stop after a prose lead-in
+   without invoking the widget.
 4. After every answer, state the locked implication in one or two sentences,
    then ask the next unresolved decision. Keep an explicit decision ledger.
 5. Before the final confirmation, summarize the accumulated safeguards

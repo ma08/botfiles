@@ -9,6 +9,21 @@ Use Claude Code to ask Fable 5 for an external opinion only after proving the
 Claude process is using first-party `claude.ai` subscription auth. Treat Fable's
 answer as advisory; verify it against local code, tests, docs, and user intent.
 
+## Model preference and fallback
+
+Prefer Fable 5.2 (`claude-fable-5-2`) through the supported Fable selection
+and verify the actual model used. An older Fable, such as one resolved through
+a stale `ANTHROPIC_DEFAULT_FABLE_MODEL` pin, is a fallback to record, not a
+match. If Fable fails or is unavailable, the owner permits a supported
+Claude fallback without another model-choice confirmation. An automatic
+fallback may be used after recording the failure and actual model; thoroughly
+review its answer against independent evidence. Do not relabel fallback output
+as Fable or restart successful work just to try Fable again. Keep the route gate
+below intact: model fallback never permits a provider-safeguard bypass, a
+different billing/auth route, or invented runner flags. If the runner cannot
+select a supported fallback, use only the documented interactive route under
+the same cleaned subscription environment.
+
 ## Route Rule
 
 Never run a Fable request through Bedrock, Vertex, Foundry, Claude Platform on
