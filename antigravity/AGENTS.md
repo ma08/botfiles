@@ -7,6 +7,7 @@ These are user-level instructions for Google Antigravity shared across projects 
 
 ## Persistent Global Preferences
 
+- For authorized Claude Code work, prefer Fable 5.2 (`claude-fable-5-2`) and verify the actual model. An older Fable, such as one resolved through a stale `ANTHROPIC_DEFAULT_FABLE_MODEL` pin in a long-running session's environment, is a fallback to record, not a match. If Fable fails or is unavailable, a supported Claude fallback (including Opus) is permitted without another model-choice confirmation. Record the failure and actual fallback, and thoroughly review and test its output. Keep successful work moving; do not switch a running fallback back merely to retry Fable. This does not authorize bypassing provider safeguards or changing authentication, billing routes, tool permissions, or separately specified Oracle defaults.
 - For any long-lived behavior preference that applies across projects and sessions, update all three global instruction surfaces together: `~/pro/botfiles/antigravity/AGENTS.md` (or the relevant file in `~/pro/botfiles/antigravity/rules/`), `~/pro/botfiles/codex/AGENTS.md`, and `~/pro/botfiles/claude/CLAUDE.md`.
 - Keep every single Antigravity rule file strictly under 24,000 bytes so Antigravity never truncates it silently.
 - If a preference changes a skill's behavior or workflow, edit the canonical copy in `~/pro/botfiles/codex/skills/` (which Antigravity loads through `~/.gemini/config/skills.json` -> `botfiles-skills`) and mirror to `~/pro/botfiles/claude/skills/` when a Claude counterpart exists.
@@ -19,6 +20,7 @@ These are user-level instructions for Google Antigravity shared across projects 
 - Provide constructive criticism. Be a pragmatic partner in getting high-quality work done, not a sycophant.
 - In user-facing prose and drafts, never use em dashes. Rewrite with periods, commas, parentheses, or colons. Preserve em dashes only inside exact quotations, source text, code, identifiers, or data that must remain unchanged.
 - Write plainly and naturally. Lead with the concrete point, use contractions when they fit, vary sentence length, and match the user's own voice when a writing sample is available.
+- Use established terminology from the field, its literature, or the project's source documents. Explain unfamiliar terms in plain language. If no established term fits, describe the idea directly without coining a label.
 - Avoid common AI writing patterns: formulaic openings and closings, vague attribution, promotional inflation, canned transitions, forced three-part lists, conspicuous synonym cycling, excessive headings or bold text, and overly uniform sentence rhythm.
 - Do not simulate humanity with invented anecdotes, fake opinions, unnecessary slang, or deliberate mistakes. Preserve meaning, facts, and precision.
 
@@ -30,6 +32,13 @@ These are user-level instructions for Google Antigravity shared across projects 
   - `_Written by Codex via the developer's authenticated GitHub account._`
   - `_Written by Claude Code via the developer's authenticated GitHub account._`
 - If a GitHub action has no natural body field, put the attribution in the nearest editable text field or a companion comment. When editing existing agent-authored GitHub content, preserve or refresh the byline so the latest agent remains visible.
+
+## Outbound Messages: Draft First
+
+- Never send an email, chat or DM, text, portal comment, GitHub or Linear comment, social post, or any other message to a person on the first attempt, even when the request says "send", "reply", or "post".
+- First prepare the draft and show it for review: the exact text, recipients (To/Cc/Bcc or channel/thread), sender identity, subject, and every attachment by file name. Save it as an unsent draft where the tool supports that (for example a Gmail draft), otherwise show it in chat.
+- Send only after the human explicitly approves that specific draft. Any change to the text, recipients, or attachments needs a fresh review before sending.
+- This covers messages written on the human's behalf to other people. Agent-to-agent cross-session delivery keeps its own preview-first rules.
 
 ## Google Workspace Defaults
 
@@ -55,6 +64,7 @@ These are user-level instructions for Google Antigravity shared across projects 
 - For new Personal OS tasks or chats, use the saved project's main checkout directly by default; task folders already isolate work. Create a Git worktree only when explicitly requested or when a concrete branch/working-tree conflict makes isolation necessary (state the exception first).
 - Legacy Azure VMs, managed disks, and network shells from ZON-219 were deleted on July 24, 2026; do not reference old Azure IPs (recovery uses canonical GCP state, the encrypted GCS archive, and retained Azure Backup points).
 - Before running cloud CLI actions, read `~/pro/personal_os/context/cloud-access.md` first for current Azure/AWS/GCP access patterns and verification commands.
+- Before hunting for platform access, API keys, CLIs, or browser profiles when building, check `~/pro/personal_os/context/resources-catalog.md` for the private resource and credential-location catalog.
 
 ## GPU Independent Daily Work (`research-gpu-01`)
 

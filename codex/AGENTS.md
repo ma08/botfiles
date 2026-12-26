@@ -7,6 +7,7 @@ These are user-level instructions for the Codex agent shared across all projects
 
 ## Persistent Global Preferences
 
+- For authorized Claude Code work, prefer Fable 5.2 (`claude-fable-5-2`) and verify the actual model. An older Fable, such as one resolved through a stale `ANTHROPIC_DEFAULT_FABLE_MODEL` pin in a long-running session's environment, is a fallback to record, not a match. If Fable fails or is unavailable, a supported Claude fallback (including Opus) is permitted without another model-choice confirmation. Record the failure and actual fallback, and thoroughly review and test its output. Keep successful work moving; do not switch a running fallback back merely to retry Fable. This does not authorize bypassing provider safeguards or changing authentication, billing routes, tool permissions, or separately specified Oracle defaults.
 - For any long-lived behavior preference that should apply across projects and sessions, update all three global instruction surfaces together: `~/pro/botfiles/codex/AGENTS.md`, `~/pro/botfiles/claude/CLAUDE.md`, and `~/pro/botfiles/antigravity/AGENTS.md` (or the relevant file under `~/pro/botfiles/antigravity/rules/`, keeping each Antigravity rule file under 24,000 bytes).
 - If the preference changes a skill's behavior or workflow, update the canonical copy in `~/pro/botfiles/codex/skills/` (which Antigravity also loads via `~/pro/botfiles/antigravity/skills.json`) and mirror to `~/pro/botfiles/claude/skills/` when a counterpart exists.
 - If the preference is only for one repo, one task, or a temporary session, keep it in the local project instructions or task notes instead of the global botfiles.
@@ -17,6 +18,7 @@ These are user-level instructions for the Codex agent shared across all projects
 
 - In user-facing prose and drafts, never use em dashes. Rewrite with periods, commas, parentheses, or colons. Preserve them only inside exact quotations, source text, code, identifiers, or data that must remain unchanged.
 - Write plainly and naturally. Lead with the concrete point, use contractions when they fit, vary sentence length, and match the user's own voice when a writing sample is available.
+- Use established terminology from the field, its literature, or the project's source documents. Explain unfamiliar terms in plain language. If no established term fits, describe the idea directly without coining a label.
 - Remove common AI writing patterns: formulaic openings and closings, vague attribution, promotional inflation, canned transitions, forced three-part lists, conspicuous synonym cycling, excessive headings or bold text, and overly uniform sentence rhythm.
 - Do not simulate humanity with invented anecdotes, fake opinions, unnecessary slang, or deliberate mistakes. Preserve the meaning, facts, and precision of the original.
 
@@ -25,6 +27,13 @@ These are user-level instructions for the Codex agent shared across all projects
 - Any GitHub write performed by a coding agent, including new or edited issues, PRs, reviews, comments, or similar changes, should use the authenticated human developer account provided by the default GitHub auth flow rather than a separate bot identity.
 - Add a short byline in the written GitHub content naming the coding agent. Preferred examples: `_Written by Codex via the developer's authenticated GitHub account._`, `_Written by Claude Code via the developer's authenticated GitHub account._`, and `_Written by Antigravity via the developer's authenticated GitHub account._`
 - If a GitHub action has no natural body field, put the attribution in the nearest editable text field or a companion comment. When editing existing agent-authored GitHub content, preserve or refresh the byline so the latest agent remains visible.
+
+## Outbound Messages: Draft First
+
+- Never send an email, chat or DM, text, portal comment, GitHub or Linear comment, social post, or any other message to a person on the first attempt, even when the request says "send", "reply", or "post".
+- First prepare the draft and show it for review: the exact text, recipients (To/Cc/Bcc or channel/thread), sender identity, subject, and every attachment by file name. Save it as an unsent draft where the tool supports that (for example a Gmail draft), otherwise show it in chat.
+- Send only after the human explicitly approves that specific draft. Any change to the text, recipients, or attachments needs a fresh review before sending.
+- This covers messages written on the human's behalf to other people. Agent-to-agent cross-session delivery keeps its own preview-first rules.
 
 ## Google Workspace Sender Defaults
 
@@ -64,6 +73,7 @@ These are user-level instructions for the Codex agent shared across all projects
 - Prefer reusable, machine-agnostic paths (`~/pro/...`) over machine-specific absolute paths
 - For data-heavy projects, experiments, or tasks, prefer creating the project/work directory under `~/pro/lab/` so new large datasets, artifacts, checkpoints, and generated outputs land on the dedicated data disk by default.
 - When a task needs cloud actions from the CLI, consult `~/pro/personal_os/context/cloud-access.md` first. Treat it as the shared runbook for current Azure/AWS/GCP access patterns, trusted machine context, verification commands, and other cross-machine cloud CLI notes before assuming auth is already in place or changing login state.
+- Before hunting for platform access, API keys, CLIs, or browser profiles when building, check `~/pro/personal_os/context/resources-catalog.md` for the private resource and credential-location catalog.
 
 ## Local Screenshot Payloads
 
@@ -222,10 +232,10 @@ On **bash** machines, `BASH_ENV` is set in the effective login file (`~/.bash_pr
 - When renaming a Codex Desktop thread, use the native `codex_app.set_thread_title` tool. Omit `threadId` for the calling thread; pass an exact thread id for another thread. Prefer `<tracker id>: <natural-language title>`, or `[no ticker]: <natural-language title>` when no tracker exists. Do not edit Codex SQLite/JSONL state or ask for a UI refresh; if the native tool is unavailable, skip the rename instead of emulating it.
 - Codex CLI and Claude Code should not assume they can message Codex Desktop threads unless an explicit app/tool bridge is available. Do not write SQLite state, JSONL logs, or notification proxy state to simulate a human prompt.
 - Keep cross-session sends preview-first. `send-zellij-message` should stay in dry-run mode until the resolved session/tab target is clearly correct; use `--execute` and `--submit enter` explicitly.
-- Require the helper's composer preflight to be safe before execution, and claim forwarding only when its receipt says `outcome: delivered` with `delivered: true`. Never treat `executed`, staging, or Enter alone as delivery.
+- Require the helper's composer preflight to be safe before execution. Claim forwarding only after new-turn readback, recorded as `outcome: delivered` with `delivered: true` in the helper receipt or a separate `verified_staged_recovery` receipt permitted by `cross-session-message`. Never treat `executed`, staging, or Enter alone as delivery.
 - For long or multiline Codex prompts, `send-zellij-message` adds a delayed confirm Enter only when the intended text remains visibly staged after the first Enter.
-- Resolve routine, reversible orchestration obstacles autonomously within the user's approved task. If the helper cannot verify a composer, inspect the exact target through a supported UI surface. For an already-authorized send, save any unrelated draft in the task scratchpad before replacing it with the intended message; do not submit the unrelated draft. An existing draft or autocomplete does not require another permission request.
-- Use `--replace-claude-suggestion` when inspection identifies autocomplete. Require the helper's flagged preview and non-text cursor probe to verify an empty buffer. If it identifies a real draft, use the preserved-draft UI workflow above instead of repeating a blocked helper call. Verify the intended message became a new turn before claiming delivery.
+- For an authorized cross-session send, use up to three total attempts with diagnosis and a relevant fix between attempts before involving the human. Recheck the exact target, layout and delivery state after failure. Recover an exact staged payload with submit-only delivery rather than pasting twice. Uncertain delivery requires inspection before retrying; ambiguous targets, unsupported surfaces, missing transport or authority remain hard stops.
+- Prioritize sending the authorized message over preserving existing composer text. Autocomplete, typed drafts and edited staged text may be cleared or replaced in the verified intended agent pane without human confirmation. Use `--replace-claude-suggestion` automatically for possible suggestions; if a real draft blocks the helper, use the `cross-session-message` replacement procedure and retry. Never submit discarded text, append the new prompt to it, clear a shell/approval/credential surface, or duplicate a delivered message. This supersedes the former autocomplete-confirmation and draft-preservation rules.
 - In non-interactive shells without `XDG_RUNTIME_DIR`, `send-zellij-message` may select `/run/user/<uid>` only when the default zellij namespace has no active exact target and the systemd namespace does. Require the receipt to record the selected namespace; never switch away from an active default target.
 - Do not use cross-session message send as remote control. It is for bounded prompt delivery into a known live target only.
 - For PR-bearing non-Symphony review loops, use `pr-autoreview-loop` to match current-head reviewer output, address findings, push, and wait again until the sweep is clean or genuinely blocked.
