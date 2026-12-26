@@ -7,28 +7,30 @@ description: Use the @steipete/oracle CLI for debugging, refactors, design check
 
 Oracle bundles your prompt + selected files into one “one-shot” request so another model can answer with real repo context (API or browser automation). Treat outputs as advisory: verify against the codebase + tests.
 
-## Main use case (VM-first browser, ChatGPT GPT‑5.6 Sol + Pro)
+## Main use case (VM-first browser, ChatGPT GPT-6 Astra + Pro)
 
-Default agent workflow here: use `oracle-vm` for prompts plus literal text or source files when `research-cpu-01-ts` and its remote wrapper are healthy. It runs the supported Oracle wrapper on the GCP VM with ChatGPT GPT‑5.6 Sol and the account/UI Intelligence effort set to Pro. Pro is a separate ChatGPT effort, not a `gpt-5.6-pro` CLI identifier. This is the human-in-the-loop path: it can take about 10 minutes to 1 hour; expect a stored session you can reattach to or harvest.
+Default agent workflow here: use `oracle-vm` for prompts plus literal text or source files when `research-cpu-01-ts` and its remote wrapper are healthy. It runs the supported Oracle wrapper on the GCP VM with ChatGPT GPT-6 Astra and the Pro tier selected and verified by Oracle. `gpt-6-pro` is Oracle's browser-only alias for GPT-6 Astra with Pro; it is not an API model ID. This is the human-in-the-loop path: allow up to 1 hour for a run; expect a stored session you can reattach to or harvest.
 
 Plain `oracle` remains host-local. Use it for an explicit local request, a VM outage, Mac-only browser context, or inputs that `oracle-vm` safely refuses. Do not transparently reinterpret a manual `oracle` command as an SSH request.
+
+GPU independence: on `research-gpu-01`, use plain `oracle` by default with the GPU-local pinned build and browser profile. This host must remain usable while `research-cpu-01` is off. Do not route GPU Oracle work through `oracle-vm` or copy another machine's browser credentials. Use the same Astra + Pro browser defaults and local session recovery commands below.
 
 Recommended defaults:
 
 - Agent route: `oracle-vm -p "<task>" [--file <literal-text-file> ...]`; it preflights SSH and the remote wrapper, stages only supported files with protected permissions, creates a slug when needed, and prints same-session reattach and harvest commands. It defaults `ORACLE_SOURCE_MAIN=1` for both primary and recovery commands so they prefer the same pinned implementation.
 - Engine: browser (`--engine browser`)
-- Model: `--model gpt-5.6-sol` with `--browser-model-strategy select`; the signed-in ChatGPT profile supplies the separate Pro effort.
+- Model: `--model gpt-6-pro` with `--browser-model-strategy select`; Oracle explicitly selects and verifies Pro with `--browser-thinking-time pro`.
 - Browser mode: reuse `--remote-chrome 127.0.0.1:9223` when the supported login desktop is already running; otherwise use manual login with `--browser-manual-login --browser-chrome-path "$HOME/pro/botfiles/bin/oracle-chrome-linux"`.
-- Local package route: `oracle-vm` and no-model browser requests through plain `oracle` prefer the pinned source build at `~/pro/lab/tools/oracle-main` commit `ea8b1b57f140f2c641a2a8a9cc1dd10bd03bdb18` (upstream PR #320) when it is present and verified. If unavailable, npm latest may be used only with the same requested model and engine. Use `ORACLE_SOURCE_MAIN=0` to force npm, `ORACLE_SOURCE_MAIN=require` to require the pinned build, and `ORACLE_SOURCE_MAIN_VERBOSE=1` to print the selected route.
-- Verification: confirm the browser/session evidence shows GPT-5.6 Sol and Pro. If the foreground detector misses a visibly completed answer, use `oracle-vm session <slug> --harvest` for a VM-routed run or `oracle session <slug> --harvest` for an explicit local run before declaring failure.
+- Local package route: released Oracle 0.21.4 at `~/pro/lab/tools/oracle-0.21.4`, pinned to `5dd3cd855e14dce996038004f4c5b92b47eb19f9`. Source and npm fallback use the same version. `ORACLE_SOURCE_MAIN=0` forces npm 0.21.4; `ORACLE_SOURCE_MAIN=require` requires the source build; `ORACLE_SOURCE_MAIN_VERBOSE=1` reports the route. Session/status/recovery commands use the same build by default.
+- Verification: confirm the browser/session evidence shows GPT-6 Astra and Pro. If the foreground detector misses a visibly completed answer, use `oracle-vm session <slug> --harvest` for a VM-routed run or `oracle session <slug> --harvest` for an explicit local run before declaring failure.
 - Attachments: directories/globs + excludes; avoid secrets. For text/code-heavy context, prefer compact prompts or inline delivery (`--browser-inline-files` / `--browser-attachments never`) before upload mode; reserve uploads/bundles for PDFs, images, binaries, or file sets that truly cannot fit inline.
-- Fallback: do not silently downgrade no-model work to GPT-5.5/5.4 or switch it to an API route. Fix or surface browser/profile/canary issues and retry GPT-5.6 Sol + Pro. Honor another model or engine only when the user explicitly requests it.
+- Fallback: do not silently downgrade no-model work to GPT-5.6/5.5/5.4 or switch it to an API route. Fix or surface browser/profile/canary issues and retry GPT-6 Astra + Pro. Honor another model or engine only when the user explicitly requests it.
 
 ## Golden path (fast + reliable)
 
 1. Pick a tight file set (fewest files that still contain the truth).
 2. Preview what you’re about to send (`--dry-run` + `--files-report` when needed).
-3. Run with `oracle-vm` when its preflight succeeds so the GCP wrapper selects ChatGPT GPT‑5.6 Sol + Pro by default. Use plain `oracle` deliberately for the local exceptions above. Use API only when explicitly requested.
+3. Run with `oracle-vm` when its preflight succeeds so the GCP wrapper selects ChatGPT GPT-6 Astra + Pro by default. Use plain `oracle` deliberately for the local exceptions above. Use API only when explicitly requested.
 4. If the run detaches/timeouts, reattach to or harvest the stored session; don’t start a duplicate run.
 
 ## ChatGPT Project routing
@@ -45,14 +47,15 @@ Routing rules:
 - Project placement does not guarantee that prior chats are available as memory. When project context materially affects the answer, ask Oracle to identify whether supporting context came from a project file, project instruction, or prior project chat, and verify distinctive facts rather than accepting a generic claim.
 - Project conversations are intentionally not auto-archived by Oracle's default browser archive policy.
 
-Project-scoped GPT-5.6 Sol route on the VM (account/browser default supplies the Pro effort; Oracle does not expose `pro` as a CLI thinking-time selector):
+Project-scoped GPT-6 Astra route on the VM (Oracle explicitly selects and verifies the Pro tier):
 
 ```bash
 ORACLE_SOURCE_MAIN=require ORACLE_SOURCE_MAIN_VERBOSE=1 oracle \
   --engine browser \
   --remote-chrome 127.0.0.1:9223 \
   --chatgpt-url '<project-url-from-private-registry>' \
-  --model gpt-5.6-sol \
+  --model gpt-6-pro \
+  --browser-thinking-time pro \
   --browser-model-strategy select \
   --browser-attachments never \
   --slug project-oracle-consult \
@@ -89,7 +92,7 @@ Before using that VM route, probe `http://127.0.0.1:9223/json/version`. If unava
   - `oracle-vm session <slug> --harvest`
 
 - Explicit default browser run:
-  - `oracle --engine browser --remote-chrome 127.0.0.1:9223 --model gpt-5.6-sol --browser-model-strategy select -p "<task>" --file "src/**"`
+  - `oracle --engine browser --remote-chrome 127.0.0.1:9223 --model gpt-6-pro --browser-thinking-time pro --browser-model-strategy select -p "<task>" --file "src/**"`
 
 - Explicit GPT‑5.4 Pro API override (only when the user requests it):
   - `oracle --engine api --model gpt-5.4-pro -p "<task>" --file "src/**"`
@@ -131,7 +134,7 @@ That full grammar applies to host-local `oracle`. `oracle-vm` v1 intentionally a
 
 ## Engines (API vs browser)
 
-- The botfiles wrapper on the selected host forces no-model requests onto the GPT-5.6 Sol + Pro browser route. Explicit engine/model requests remain authoritative.
+- The botfiles wrapper on the selected host forces no-model requests onto the GPT-6 Astra + Pro browser route. Explicit engine/model requests remain authoritative.
 - Browser engine supports GPT + Gemini only; use `--engine api` for Claude/Grok/Codex or multi-model runs.
 - **API runs require explicit user consent** before starting because they incur usage costs.
 - Browser attachments:
@@ -145,7 +148,7 @@ That full grammar applies to host-local `oracle`. `oracle-vm` v1 intentionally a
 
 - Stored under `~/.oracle/sessions` (override with `ORACLE_HOME_DIR`).
 - Browser runs save durable files under `~/.oracle/sessions/<id>/artifacts/`, including `transcript.md`, Deep Research reports, and downloaded ChatGPT-generated images when available.
-- Runs may detach or take a long time (browser + GPT‑5.6 Sol + Pro often does). If the CLI times out, do not re-run; reattach or harvest.
+- Runs may detach or take a long time (browser + GPT-6 Astra + Pro often does). If the CLI times out, do not re-run; reattach or harvest.
   - VM list: `oracle-vm status --hours 72`
   - VM attach: `oracle-vm session <id> --render`
   - VM harvest: `oracle-vm session <id> --harvest`

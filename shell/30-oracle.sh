@@ -1,5 +1,5 @@
 # Oracle CLI wrappers.
-# Keep upstream skill instructions pristine; local runtime quirks live here.
+# Keep runtime routing aligned with the paired local Oracle workflow skills.
 
 _botfiles_oracle_exec_node24() {
   local nvm_dir="${NVM_DIR:-$HOME/.nvm}"
@@ -45,17 +45,16 @@ _botfiles_oracle_exec_node24() {
 }
 
 _botfiles_oracle_source_main_commit() {
-  # PR #320 canary: accept GPT-5.6 Sol with a separately rendered Pro effort pill.
-  # This is preferred for no-model defaults; it does not add a CLI selector for Pro effort.
-  printf '%s\n' "${ORACLE_SOURCE_MAIN_COMMIT:-ea8b1b57f140f2c641a2a8a9cc1dd10bd03bdb18}"
+  # Released Oracle 0.21.4 verifies both GPT-6's Latest model and its Pro tier.
+  printf '%s\n' "${ORACLE_SOURCE_MAIN_COMMIT:-5dd3cd855e14dce996038004f4c5b92b47eb19f9}"
 }
 
 _botfiles_oracle_source_main_root() {
-  printf '%s\n' "${ORACLE_SOURCE_MAIN_ROOT:-$HOME/pro/lab/tools/oracle-main}"
+  printf '%s\n' "${ORACLE_SOURCE_MAIN_ROOT:-$HOME/pro/lab/tools/oracle-0.21.4}"
 }
 
 _botfiles_oracle_source_main_enabled() {
-  case "${ORACLE_SOURCE_MAIN:-0}" in
+  case "${ORACLE_SOURCE_MAIN:-1}" in
     1|true|True|TRUE|yes|Yes|YES|on|On|ON|source|main|canary|require|required|must)
       return 0
       ;;
@@ -78,7 +77,7 @@ _botfiles_oracle_source_main_error() {
     return 1
   fi
   if [ -n "${ORACLE_SOURCE_MAIN_VERBOSE:-}" ]; then
-    echo "oracle wrapper: using npm latest fallback because pinned source build is unavailable: $*" >&2
+    echo "oracle wrapper: using npm 0.21.4 fallback because pinned source build is unavailable: $*" >&2
   fi
   return 0
 }
@@ -128,9 +127,9 @@ _botfiles_oracle_resolve_command() {
   fi
 
   if [ "$binary" = "oracle-mcp" ]; then
-    BOTFILES_ORACLE_RESOLVED_CMD=(npx -y @steipete/oracle@latest oracle-mcp)
+    BOTFILES_ORACLE_RESOLVED_CMD=(npx -y @steipete/oracle@0.21.4 oracle-mcp)
   else
-    BOTFILES_ORACLE_RESOLVED_CMD=(npx -y @steipete/oracle@latest)
+    BOTFILES_ORACLE_RESOLVED_CMD=(npx -y @steipete/oracle@0.21.4)
   fi
   return 0
 }
@@ -250,6 +249,48 @@ _botfiles_oracle_model_is_gpt56() {
   return 1
 }
 
+_botfiles_oracle_multiple_models_requested() {
+  local expect_model_value=0
+  local arg
+  for arg in "$@"; do
+    if [ "$expect_model_value" -eq 1 ]; then
+      case "$arg" in *,*) return 0 ;; esac
+      expect_model_value=0
+      continue
+    fi
+    case "$arg" in
+      --model|--models|-m) expect_model_value=1 ;;
+      --model=*,*|--models=*,*|-m*,*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+_botfiles_oracle_model_is_gpt6() {
+  local expect_model_value=0
+  local arg model_value
+  for arg in "$@"; do
+    model_value=""
+    if [ "$expect_model_value" -eq 1 ]; then
+      model_value="$arg"
+      expect_model_value=0
+    else
+      case "$arg" in
+        --model|--models|-m) expect_model_value=1; continue ;;
+        --model=*|--models=*) model_value="${arg#*=}" ;;
+        -m?*) model_value="${arg#-m}" ;;
+        *) continue ;;
+      esac
+    fi
+    model_value="$(printf '%s' "$model_value" | tr '[:upper:]_' '[:lower:]-')"
+    case "$model_value" in
+      gpt-6|gpt-6-astra|gpt-6-pro|gpt6|gpt6-astra|gpt6-pro|latest|"gpt 6"|"gpt 6 astra"|"gpt 6 pro"|"gpt-6 astra"|"gpt-6 pro")
+        return 0 ;;
+    esac
+  done
+  return 1
+}
+
 _botfiles_oracle_local_remote_chrome_ready() {
   command -v curl >/dev/null 2>&1 &&
     curl --fail --silent --max-time 1 http://127.0.0.1:9223/json/version >/dev/null 2>&1
@@ -323,27 +364,28 @@ oracle() {
   if [ "${ORACLE_SOURCE_MAIN+x}" = "x" ]; then
     oracle_source_main_explicit=1
   fi
-  local ORACLE_SOURCE_MAIN="${ORACLE_SOURCE_MAIN-}"
+  local ORACLE_SOURCE_MAIN="${ORACLE_SOURCE_MAIN-1}"
 
   if [ -n "${ORACLE_AZURE_OPENAI_API_KEY:-}" ] && [ -z "${AZURE_OPENAI_API_KEY:-}" ]; then
     export AZURE_OPENAI_API_KEY="$ORACLE_AZURE_OPENAI_API_KEY"
   fi
 
   if ! _botfiles_oracle_is_subcommand_invocation "$@"; then
-    local default_gpt56_model=0
+    local default_gpt6_model=0
     local default_chatgpt_browser=0
     if ! _botfiles_oracle_engine_specified "$@" && ! _botfiles_oracle_model_specified "$@" && ! _botfiles_oracle_browser_requested "$@"; then
-      default_gpt56_model=1
+      default_gpt6_model=1
       default_chatgpt_browser=1
     elif _botfiles_oracle_browser_requested "$@" && ! _botfiles_oracle_model_specified "$@"; then
-      default_gpt56_model=1
+      default_gpt6_model=1
       default_chatgpt_browser=1
-    elif { _botfiles_oracle_model_is_gpt55 "$@" || _botfiles_oracle_model_is_gpt56 "$@"; } &&
+    elif ! _botfiles_oracle_multiple_models_requested "$@" &&
+      { _botfiles_oracle_model_is_gpt55 "$@" || _botfiles_oracle_model_is_gpt56 "$@" || _botfiles_oracle_model_is_gpt6 "$@"; } &&
       ! _botfiles_oracle_engine_specified "$@"; then
       default_chatgpt_browser=1
     fi
 
-    if [ "$default_gpt56_model" -eq 1 ] && [ "$default_chatgpt_browser" -eq 1 ] &&
+    if [ "$default_gpt6_model" -eq 1 ] && [ "$default_chatgpt_browser" -eq 1 ] &&
       [ "$oracle_source_main_explicit" -eq 0 ]; then
       ORACLE_SOURCE_MAIN=1
     fi
@@ -354,7 +396,10 @@ oracle() {
       fi
       if ! _botfiles_oracle_option_specified --browser-manual-login "$@" &&
         ! _botfiles_oracle_option_specified --browser-chrome-path "$@" &&
-        ! _botfiles_oracle_option_specified --remote-chrome "$@"; then
+        ! _botfiles_oracle_option_specified --remote-chrome "$@" &&
+        ! _botfiles_oracle_option_specified --remote-host "$@" &&
+        ! _botfiles_oracle_option_specified --browser-attach-running "$@" &&
+        ! _botfiles_oracle_option_specified --copy-profile "$@"; then
         if _botfiles_oracle_local_remote_chrome_ready; then
           defaults+=(--remote-chrome 127.0.0.1:9223)
         else
@@ -366,10 +411,14 @@ oracle() {
         fi
       fi
       if ! _botfiles_oracle_model_specified "$@"; then
-        defaults+=(--model gpt-5.6-sol)
+        defaults+=(--model gpt-6-pro)
+      fi
+      if [ "$default_gpt6_model" -eq 1 ] &&
+        ! _botfiles_oracle_option_specified --browser-thinking-time "$@"; then
+        defaults+=(--browser-thinking-time pro)
       fi
       if ! _botfiles_oracle_option_specified --browser-model-strategy "$@"; then
-        if [ "$default_gpt56_model" -eq 1 ] || _botfiles_oracle_model_is_gpt56 "$@"; then
+        if [ "$default_gpt6_model" -eq 1 ] || _botfiles_oracle_model_is_gpt56 "$@" || _botfiles_oracle_model_is_gpt6 "$@"; then
           defaults+=(--browser-model-strategy select)
         else
           defaults+=(--browser-model-strategy current)
