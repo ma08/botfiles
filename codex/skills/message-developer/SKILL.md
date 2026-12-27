@@ -1,7 +1,6 @@
 ---
 name: message-developer
 description: Send contextual WhatsApp messages to the developer during monitoring, blockers, milestones, or explicit questions. Use proactively when the developer may be away.
-source: personal
 ---
 
 # Message Developer Skill

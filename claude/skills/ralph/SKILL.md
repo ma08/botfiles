@@ -1,7 +1,6 @@
 ---
-name: Ralph
+name: ralph
 description: Ralph Wiggum methodology for autonomous agentic development. Use when setting up a new Ralph task, preparing specs, or troubleshooting Ralph loops.
-source: personal
 ---
 
 # Ralph Wiggum Methodology

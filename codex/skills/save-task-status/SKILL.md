@@ -4,7 +4,6 @@ description: >-
   Save current task status, plan, or bug report to the project's task-tracking
   folder. Reconciles machine/zellij/tracker metadata and optionally refreshes
   linked GitHub live-session compatibility blocks when context drifts.
-source: personal
 ---
 
 # Save Task Status
