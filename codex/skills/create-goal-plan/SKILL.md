@@ -1,6 +1,6 @@
 ---
 name: create-goal-plan
-description: Create a short Markdown goal-plan file for `/goal` usage (Codex CLI or Antigravity). Use when the user asks to create, distill, or prepare a goal plan from an existing task, accepted plan, status file, grill-me result, bug report, implementation plan, or when they want a crisp objective file for a long-running autonomous goal.
+description: Create a short Markdown goal-plan file for `/goal` usage (Codex CLI or Antigravity), optionally embedding an Oracle GPT-6 Astra Pro review loop. Use when the user asks to create, distill, or prepare a goal plan from an existing task, accepted plan, status file, grill-me result, bug report, or implementation plan, or wants an autonomous goal loop with strongest-model Oracle review between iterations.
 ---
 
 # Create Goal Plan
@@ -67,3 +67,16 @@ Done when:
 - Mention live API/network/destructive-operation boundaries when relevant.
 - Do not include long explanations, rationale, transcript summaries, or broad brainstorming in the goal plan.
 - Do not mark a plan accepted unless the user explicitly accepted it through the normal task-status workflow.
+
+## Optional Oracle GPT-6 Astra Pro Review Loop
+
+When the user asks for an Oracle-reviewed `/goal` plan, keep the same compact four-section layout (`Context:`, `Constraints:`, `Process:`, `Done when:`) and embed an iterative Oracle `GPT-6 Astra + Pro` browser review loop:
+
+- Route via `oracle` directly on `research-gpu-01` and via `oracle-vm` on non-GPU hosts (`sourya-mac`, `research-cpu-01`), passing only literal regular text/source files (`--file "<focused paths>"`, never `.env`, secrets, private keys, directories, or globs):
+  ```bash
+  oracle-vm --engine browser --model gpt-6-pro --browser-thinking-time pro --browser-model-strategy select --browser-inline-files -p "<review prompt>" --file "<focused paths>"
+  ```
+  (Use `oracle` instead of `oracle-vm` when running on `research-gpu-01`.)
+- Wait up to 60 minutes for Pro reasoning. If the polling shell disconnects, harvest from the live session (`oracle-vm session <slug> --harvest` or `oracle session <slug> --harvest` on GPU) before assuming failure. Never silently downgrade from `GPT-6 Astra + Pro` or switch to paid API runs without explicit human consent.
+- Save Oracle prompts, responses, and logs under `task-progress-artifacts/scratchpad/`, implement must-fix items, rerun local checks, and repeat Oracle review until no material changes remain (or rejected optional suggestions carry a short written rationale).
+- Require `"Final Oracle GPT-6 Astra Pro review has no material changes"` in `Done when:`.
