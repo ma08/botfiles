@@ -1188,6 +1188,31 @@ def cmd_post(args: argparse.Namespace) -> int:
         vb_cmd.extend(["--label", f"ref={clean_ref}"])
     vb_cmd.extend(["--", args.channel, post_body])
 
+    # Snapshot route states BEFORE vb post so an armed board_wait target that wakes
+    # instantaneously and auto-disarms on our post never causes a false TARGET_UNARMED.
+    pre_who: dict[str, Any] | None = None
+    pre_lookup_error: Exception | None = None
+    pre_routes: dict[str, tuple[dict[str, Any] | None, Exception | None]] = {}
+    if to_handles and args.expect != "fyi" and not args.dry_run:
+        try:
+            pre_who = vb_whoami(args.profile, url_args, vb_env)
+        except Exception as exc:
+            pre_lookup_error = exc
+        else:
+            pre_self = str(pre_who.get("handle") or "")
+            for target_handle in to_handles:
+                if pre_self and target_handle.lower() == pre_self.lower():
+                    continue
+                try:
+                    pre_routes[target_handle] = (
+                        resolve_route(
+                            target_handle, args.profile, url_args, vb_env, whoami=pre_who
+                        ),
+                        None,
+                    )
+                except Exception as exc:
+                    pre_routes[target_handle] = (None, exc)
+
     if args.dry_run:
         print(f"DRY_RUN_BOARD_CMD: {shlex.join(vb_cmd)}")
         msg_id = "<new-id>"
@@ -1240,17 +1265,16 @@ def cmd_post(args: argparse.Namespace) -> int:
         print(f"DRY_RUN_ROUTE_TARGETS: {','.join(to_handles)}")
         return 0
 
-    try:
-        who = vb_whoami(args.profile, url_args, vb_env)
-    except Exception as exc:
+    if pre_lookup_error is not None:
         print(
-            f"DELIVERY_WARNING: ROUTE_LOOKUP_FAILED msg_id={msg_id} error={exc} "
+            f"DELIVERY_WARNING: ROUTE_LOOKUP_FAILED msg_id={msg_id} error={pre_lookup_error} "
             f'note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
             'but targets could not be resolved."',
             file=sys.stderr,
         )
         return first_wake_rc or (0 if args.allow_unarmed else EXIT_UNARMED)
 
+    who = pre_who if pre_who is not None else {}
     self_handle = str(who.get("handle") or "")
     local_hosts = get_local_hosts(vb_env)
     allowed_hosts = get_allowed_hosts(vb_env)
@@ -1264,15 +1288,12 @@ def cmd_post(args: argparse.Namespace) -> int:
         if self_handle and target_handle.lower() == self_handle.lower():
             print(f"WAKE_SKIPPED: self handle={target_handle}")
             continue
-        try:
-            resolved = resolve_route(
-                target_handle, args.profile, url_args, vb_env, whoami=who
-            )
-        except Exception as exc:
+        resolved, route_err = pre_routes.get(target_handle, (None, RuntimeError("missing pre-post snapshot")))
+        if route_err is not None or resolved is None:
             had_unarmed = True
             print(
                 f"DELIVERY_WARNING: ROUTE_LOOKUP_FAILED handle={target_handle} "
-                f"msg_id={msg_id} error={exc} "
+                f"msg_id={msg_id} error={route_err} "
                 f'note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
                 'but target route could not be resolved."',
                 file=sys.stderr,

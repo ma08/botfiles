@@ -839,11 +839,11 @@ class BoardWakeTests(unittest.TestCase):
             redirect_stdout(io.StringIO()) as out,
         ):
             run_mock.side_effect = [
-                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"80"}}', ""),
                 _whoami_cp(handle="alice/agy/coord"),
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": armed_msg}]}), ""
                 ),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"80"}}', ""),
             ]
             rc = bw.main(
                 [
@@ -875,11 +875,11 @@ class BoardWakeTests(unittest.TestCase):
             redirect_stderr(err_u),
         ):
             run_mock.side_effect = [
-                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"81"}}', ""),
                 _whoami_cp(handle="alice/agy/coord"),
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": disarmed_msg}]}), ""
                 ),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"81"}}', ""),
             ]
             rc_u = bw.main(
                 [
@@ -908,11 +908,11 @@ class BoardWakeTests(unittest.TestCase):
             redirect_stderr(io.StringIO()),
         ):
             run_mock.side_effect = [
-                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"82"}}', ""),
                 _whoami_cp(handle="alice/agy/coord"),
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": disarmed_msg}]}), ""
                 ),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"82"}}', ""),
             ]
             rc_allow = bw.main(
                 [
@@ -948,11 +948,11 @@ class BoardWakeTests(unittest.TestCase):
             redirect_stdout(out_lp),
         ):
             run_mock.side_effect = [
-                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"83"}}', ""),
                 _whoami_cp(handle="alice/agy/coord"),
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": local_push}]}), ""
                 ),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"83"}}', ""),
                 subprocess.CompletedProcess(["send-zellij-message"], 0, "", ""),
             ]
             rc_lp = bw.main(
@@ -992,11 +992,11 @@ class BoardWakeTests(unittest.TestCase):
             redirect_stderr(err_evil),
         ):
             run_mock.side_effect = [
-                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"84"}}', ""),
                 _whoami_cp(handle="alice/agy/coord"),
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": evil_push}]}), ""
                 ),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"84"}}', ""),
             ]
             rc_evil = bw.main(
                 [
@@ -1070,11 +1070,11 @@ class BoardWakeTests(unittest.TestCase):
             redirect_stderr(err_cm),
         ):
             run_mock.side_effect = [
-                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"91","channel":"personal"}}', ""),
                 _whoami_cp(handle="alice/agy/coord"),
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": ops_waiter}]}), ""
                 ),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"91","channel":"personal"}}', ""),
             ]
             rc_cm = bw.main(
                 [
@@ -1159,7 +1159,6 @@ class BoardWakeTests(unittest.TestCase):
             redirect_stderr(io.StringIO()),
         ):
             run_mock.side_effect = [
-                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"95","channel":"personal"}}', ""),
                 _whoami_cp(handle="alice/agy/coord"),
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": evil_r}]}), ""
@@ -1167,6 +1166,7 @@ class BoardWakeTests(unittest.TestCase):
                 subprocess.CompletedProcess(
                     ["vb"], 0, json.dumps({"threads": [{"message": good_r}]}), ""
                 ),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"95","channel":"personal"}}', ""),
                 subprocess.CompletedProcess(["send-zellij-message"], 0, "", ""),
             ]
             rc_mt = bw.main(
