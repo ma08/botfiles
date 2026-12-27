@@ -93,8 +93,8 @@ Do not log in, refresh a human session, switch account or provider configuration
 
 When the candidate contains executable code or plausible operational risk, invoke both advisers after deterministic evidence is available:
 
-- **Oracle GPT-5.6 Sol with ChatGPT Pro effort:** emphasize backend, database, migrations, architecture, compatibility, recovery, cross-layer failure, and tricky correctness.
-- **Claude Fable 5:** emphasize frontend behavior, UX and accessibility, state and error recovery, codebase structure, design coherence, and change safety. Use the first-party subscription wrapper with `--read-only-review`.
+- **Oracle GPT-6 Astra with ChatGPT Pro effort:** emphasize backend, database, migrations, architecture, compatibility, recovery, cross-layer failure, and tricky correctness. Route via local `oracle` on `research-gpu-01` and via `oracle-vm` on non-GPU hosts (`sourya-mac`, `research-cpu-01`).
+- **Claude Fable 5.2 (`claude-fable-5-2`):** emphasize frontend behavior, UX and accessibility, state and error recovery, codebase structure, design coherence, and change safety. Use the first-party subscription wrapper with `--read-only-review`; if Fable fails or is unavailable and a supported Claude fallback (including Opus) runs under the same first-party subscription gate, record the failure and actual fallback model ID rather than mislabeling it as Fable.
 
 This split is local routing policy, not an official model ranking. Give both advisers the exact candidate, accepted behavior, relevant evidence, exclusions, and finding contract. Do not send credentials or unsanitized production evidence.
 

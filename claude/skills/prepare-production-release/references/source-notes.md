@@ -27,11 +27,10 @@ This skill is a local synthesis. It paraphrases selected patterns and does not i
 
 ## Current adviser capability and permission sources
 
-Evidence last reviewed 2026-08-07:
+Evidence last reviewed 2026-12-27:
 
-- OpenAI GPT-5.6 Sol model documentation: https://developers.openai.com/api/docs/models/gpt-5.6-sol
-- OpenAI GPT-5.6 in ChatGPT, including Pro effort: https://help.openai.com/en/articles/20001354-gpt-56-in-chatgpt
-- Anthropic Claude Fable 5: https://www.anthropic.com/claude/fable
+- OpenAI GPT-6 Astra and ChatGPT Pro tier guidance (local `$oracle` browser route `--model gpt-6-pro --browser-thinking-time pro`)
+- Anthropic Claude Fable (`claude-fable-5-2`): https://www.anthropic.com/claude/fable
 - Anthropic Transparency Hub: https://www.anthropic.com/transparency/model-report
 - Claude Code CLI reference: https://code.claude.com/docs/en/cli-usage
 - Claude Code permission modes: https://code.claude.com/docs/en/permission-modes
@@ -46,8 +45,8 @@ The local synthesis follows the shared theme: combine deterministic checks with 
 - One short adaptive intake, normally fewer than 10 decisions.
 - A risk-triggered minimum evidence floor with explicit accepted-risk overrides.
 - Two complementary external advisers for executable code or operational-risk candidates, with no automatic third reviewer.
-- Oracle GPT-5.6 Sol with ChatGPT Pro effort emphasizes backend, database, migration, architecture, compatibility, recovery, and tricky correctness.
-- Claude Fable 5 emphasizes frontend, UX/accessibility, state and error recovery, codebase structure, and change safety through a bounded read-only preset.
+- Oracle GPT-6 Astra with ChatGPT Pro effort (`oracle` on `research-gpu-01`, `oracle-vm` on non-GPU hosts) emphasizes backend, database, migration, architecture, compatibility, recovery, and tricky correctness.
+- Claude Fable 5.2 (`claude-fable-5-2`) emphasizes frontend, UX/accessibility, state and error recovery, codebase structure, and change safety through a bounded read-only preset (recording the actual model ID if a verified supported Claude fallback is used).
 - Codex must reproduce, corroborate, or reject adviser claims against direct evidence.
 - Current release risk is the only architecture-blocking threshold.
 - Contained low-risk cleanup remains a user decision.

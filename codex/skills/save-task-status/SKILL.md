@@ -14,6 +14,7 @@ Update the current task status file and keep task metadata aligned with the acti
 ## Invocation
 
 ```text
+$save-task-status [task-slug]
 /save-task-status [task-slug]
 ```
 
@@ -30,11 +31,10 @@ python ~/pro/botfiles/codex/skills/_shared/task_status/scripts/sync_task_metadat
 ## Process
 
 ### Step 1: Resolve Task Folder
-1. Check `AGENTS.md` `task-status-root` override.
-2. Fall back to `CLAUDE.md` override.
-3. Default to `context/daily/YYYY-MM-DD/<task-slug>/`.
-4. If the task is tracker-linked and a canonical task root is already known, update that canonical task folder instead of a same-session duplicate in the current repo.
-5. Update existing task folder when possible; do not create duplicates for resumed work.
+1. Check project `AGENTS.md` and `CLAUDE.md` for a `task-status-root` override (preferring the active harness file first if both specify different roots).
+2. Default to `context/daily/YYYY-MM-DD/<task-slug>/`.
+3. If the task is tracker-linked and a canonical task root is already known, update that canonical task folder instead of a same-session duplicate in the current repo.
+4. Update existing task folder when possible; do not create duplicates for resumed work.
 
 ### Step 2: Update Core Status Content
 - Refresh `Last Updated` (PST format).

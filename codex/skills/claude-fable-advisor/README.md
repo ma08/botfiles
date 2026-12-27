@@ -1,6 +1,6 @@
 # Claude Fable Advisor
 
-Use Claude Fable 5 as a subscription-backed external advisor for plans,
+Use Claude Fable 5.2 (`claude-fable-5-2`) as a subscription-backed external advisor for plans,
 architecture, debugging strategy, reviews, and completion checks.
 
 The bundled runner refuses to call Fable unless Claude Code reports either a

@@ -82,6 +82,5 @@ If no task is found for the current session, print a clear message and suggest `
   `**Status**:`, then prefers the newest `## Current State` items when no
   explicit status exists. Runtime investigation is a fallback, never a write.
 - Task status root resolution order:
-  1. `AGENTS.md` `task-status-root`
-  2. `CLAUDE.md` `task-status-root`
-  3. default `context/daily/`
+  1. Project `AGENTS.md` / `CLAUDE.md` `task-status-root` override (preferring the active harness file first if both differ)
+  2. Default `context/daily/`

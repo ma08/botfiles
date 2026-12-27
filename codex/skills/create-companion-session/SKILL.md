@@ -85,7 +85,7 @@ ask in chat and wait on that decision while continuing independent work.
 
 ## Create or reuse the tracker
 
-For a new companion, use [linear](../linear/SKILL.md) and the established team
+For a new companion, use the Linear MCP tools (or `linear` skill where available) and the established team
 and assignee conventions, or the user's explicitly chosen tracker. Keep it out
 of automatic worker dispatch projects unless requested. Use a clear title such
 as `Claude Code companion: <domain> (<SOURCE-ID>)`.

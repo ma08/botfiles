@@ -21,13 +21,14 @@ When the user asks whether the task is pursuing the right objective, wants blind
 ## Invocation
 
 ```text
+$get-task-details [task-slug]
 /get-task-details [task-slug]
 ```
 
 ## Command
 
 ```bash
-python ~/pro/botfiles/claude/skills/_shared/task_status/scripts/get_task_details.py \
+python ~/pro/botfiles/codex/skills/_shared/task_status/scripts/get_task_details.py \
   --status-file "<optional-explicit-status-file>" \
   --task-dir "<optional-explicit-task-dir>" \
   --project-root "<project-root>" \
@@ -81,6 +82,5 @@ If no task is found for the current session, print a clear message and suggest `
   `**Status**:`, then prefers the newest `## Current State` items when no
   explicit status exists. Runtime investigation is a fallback, never a write.
 - Task status root resolution order:
-  1. `CLAUDE.md` `task-status-root`
-  2. `AGENTS.md` `task-status-root`
-  3. default `context/daily/`
+  1. Project `AGENTS.md` / `CLAUDE.md` `task-status-root` override (preferring the active harness file first if both differ)
+  2. Default `context/daily/`

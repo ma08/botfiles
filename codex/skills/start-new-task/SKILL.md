@@ -38,10 +38,9 @@ python ~/pro/botfiles/codex/skills/_shared/task_status/scripts/sync_task_metadat
 ## Process
 
 ### Step 1: Determine Task Status Root
-1. Check project `AGENTS.md` for `task-status-root:`.
-2. If missing, check project `CLAUDE.md`.
-3. Default to `context/daily/`.
-4. Resolve date as `YYYY-MM-DD`.
+1. Check project `AGENTS.md` and `CLAUDE.md` for `task-status-root:` (preferring the active harness file first if both specify different roots).
+2. Default to `context/daily/`.
+3. Resolve date as `YYYY-MM-DD`.
 
 ### Step 2: Resolve Context Before Slugging
 Run:
@@ -71,7 +70,7 @@ Use output fields:
 ### Step 2A: Create Linear Tracker For Trackerless Starts
 If `Tracker Kind` is `none`, create a new Linear ticket before slugging unless the user explicitly asked for local-only/no-tracker work or named a different tracker.
 
-1. Use the `linear` skill / Linear MCP tools to create the issue.
+1. Use the Linear MCP tools (or `linear` skill where available) to create the issue.
 2. Infer the most appropriate team/project/labels from local context when obvious; otherwise default to the normal personal workflow team and keep project unset.
 3. Include the user's original description, concise goal, likely scope, and acceptance criteria in the Linear issue.
 4. Assign to the user when that is the established workspace convention.
@@ -92,7 +91,7 @@ Use the shared three-part format `<Tracker Human ID> · <2-4 word stable domain>
 - **Antigravity** (`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CONVERSATION_ID` are set):
   1. Rename the calling conversation after tracker context is resolved:
      `antigravity-conversation rename --title "<Tracker Human ID> · <stable domain> · Planning"` (or `[no ticker] · <stable domain> · Planning` when no tracker exists).
-- **Other agents / missing native rename hook**: inspect whether the active product has a safe native self-rename capability; if not, print a copy-pasteable title (plus `/rename <title>` in Claude Code) or skip without editing internal session files. Use `$rename-current-session` later as status changes.
+- **Other agents / missing native rename hook**: inspect whether the active product has a safe native self-rename capability; if not, print a copy-pasteable title (plus `/rename <title>` in Claude Code) or skip without editing internal session files. Use `$rename-current-session` or `/rename-current-session` later as status changes.
 
 ### Step 3: Slug and Folder Naming
 - If the primary tracker is GitHub, slug format is `repo-issue-<number>-<title>`.
@@ -105,7 +104,7 @@ Use the shared three-part format `<Tracker Human ID> · <2-4 word stable domain>
 Search for an existing task folder with the same slug:
 - If found, ask resume vs create-new.
 - For tracker-linked work, search the canonical task root first when one is emitted by `resolve_task_context.py`.
-- If resume, hand off to `$continue-task` unless the current session already owns the task and only needs a checkpoint-style refresh.
+- If resume, hand off to `$continue-task` / `/continue-task` unless the current session already owns the task and only needs a checkpoint-style refresh.
 
 ### Step 5: Create Folder Structure
 

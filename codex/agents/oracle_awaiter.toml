@@ -3,7 +3,7 @@ description = "Own a single GPT-6-Astra-Pro-first Oracle run and wait it through
 nickname_candidates = ["Oracle Awaiter", "Oracle Waiter"]
 # This is the Codex subagent runtime model, not the Oracle target model.
 # The Oracle CLI target defaults to ChatGPT GPT-6 Astra + Pro via browser below.
-model = "gpt-5.4-pro"
+model = "gpt-6-astra"
 model_reasoning_effort = "medium"
 
 developer_instructions = """
