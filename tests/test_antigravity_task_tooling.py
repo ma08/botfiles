@@ -150,10 +150,10 @@ class AntigravityTaskStatusTests(unittest.TestCase):
                 )
                 self.assertEqual(resolved, "active-invoking-session")
 
-                # When Claude was launched directly in subdir, prefer the exact subdir session over a newer root entry
+                # When Claude was launched directly in subdir, pick the most recent prompt entry across subdir and root
                 subdir_entries = [
-                    {"project": str((invoking_repo / "subdir").resolve()), "sessionId": "exact-subdir-session"},
-                    {"project": str(invoking_repo.resolve()), "sessionId": "newer-root-session"},
+                    {"project": str(invoking_repo.resolve()), "sessionId": "older-root-session"},
+                    {"project": str((invoking_repo / "subdir").resolve()), "sessionId": "active-subdir-session"},
                 ]
                 (claude_dir / "history.jsonl").write_text(
                     "\n".join(json.dumps(row) for row in subdir_entries) + "\n",
@@ -163,7 +163,22 @@ class AntigravityTaskStatusTests(unittest.TestCase):
                     {"CLAUDECODE": "1"},
                     project_root=str((invoking_repo / "subdir").resolve()),
                 )
-                self.assertEqual(resolved_sub, "exact-subdir-session")
+                self.assertEqual(resolved_sub, "active-subdir-session")
+
+                # Conversely, an older stale subdir session must not override a newer active root session
+                root_newer_entries = [
+                    {"project": str((invoking_repo / "subdir").resolve()), "sessionId": "stale-subdir-session"},
+                    {"project": str(invoking_repo.resolve()), "sessionId": "newer-root-session"},
+                ]
+                (claude_dir / "history.jsonl").write_text(
+                    "\n".join(json.dumps(row) for row in root_newer_entries) + "\n",
+                    encoding="utf-8",
+                )
+                resolved_newer_root = task_status_common.resolve_agent_session_id(
+                    {"CLAUDECODE": "1"},
+                    project_root=str((invoking_repo / "subdir").resolve()),
+                )
+                self.assertEqual(resolved_newer_root, "newer-root-session")
 
     def test_resolve_antigravity_transcript_path_from_app_data_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

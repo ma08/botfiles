@@ -576,11 +576,12 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
     history_path = Path.home() / ".claude" / "history.jsonl"
     cwd_resolved = Path(project_root).expanduser().resolve() if project_root else Path.cwd().resolve()
     inferred_root = infer_project_root_from_path(cwd_resolved)
-    # Check the exact working directory first (for subdirectory Claude launches),
-    # then fall back to the enclosing project root (when a shell cd'd into a subdir).
-    ordered_roots = [str(cwd_resolved)]
-    if inferred_root and str(inferred_root.resolve()) not in ordered_roots:
-        ordered_roots.append(str(inferred_root.resolve()))
+    # Include both the exact invoking cwd (for subdirectory Claude launches) and
+    # the enclosing repo root (when a shell cd'd into a subdir), then pick the
+    # most recent prompt/session across both so stale older sessions never win.
+    candidate_roots = {str(cwd_resolved)}
+    if inferred_root:
+        candidate_roots.add(str(inferred_root.resolve()))
 
     if history_path.is_file():
         try:
@@ -588,41 +589,41 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
         except OSError:
             lines = []
 
-        for target_root in ordered_roots:
-            for line in reversed(lines):
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    entry = json.loads(stripped)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                if entry.get("project") != target_root:
-                    continue
-                session_id = (entry.get("sessionId") or "").strip()
-                if session_id:
-                    return session_id
+        for line in reversed(lines):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                entry = json.loads(stripped)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if entry.get("project") not in candidate_roots:
+                continue
+            session_id = (entry.get("sessionId") or "").strip()
+            if session_id:
+                return session_id
 
-    # Secondary fallback: newest per-session JSONL under ~/.claude/projects/<encoded>/.
-    for root in ordered_roots:
+    # Secondary fallback: newest per-session JSONL across candidate_roots.
+    session_files: list[Path] = []
+    for root in sorted(candidate_roots):
         encoded = _encode_claude_project_dir(root)
         project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
         if not project_sessions_dir.is_dir():
             continue
         try:
-            candidates = sorted(
-                (
-                    path
-                    for path in project_sessions_dir.glob("*.jsonl")
-                    if path.is_file() and not path.stem.startswith("agent-")
-                ),
-                key=lambda item: item.stat().st_mtime_ns,
-                reverse=True,
+            session_files.extend(
+                path
+                for path in project_sessions_dir.glob("*.jsonl")
+                if path.is_file() and not path.stem.startswith("agent-")
             )
-            if candidates:
-                return candidates[0].stem
         except OSError:
             continue
+    if session_files:
+        try:
+            newest = max(session_files, key=lambda item: item.stat().st_mtime_ns)
+            return newest.stem
+        except OSError:
+            pass
 
     return "none"
 
