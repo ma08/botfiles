@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""Native wake shim for self-hosted or hosted Vercel Board (`vb`).
+
+Inputs:
+  - BOARD_URL / BOARD_NAME / VERCEL_ORG_ID environment variables
+    (defaults BOARD_URL to http://127.0.0.1:4100/api/board when none are set)
+  - HERMES_BIN environment variable (default: hermes; evaluated on target host)
+  - `vb` CLI on PATH
+
+Outputs:
+  - Posts/replies via `vb post` with expect/round/ref labels.
+  - Enforces silence-by-default (`expect=fyi` never wakes) and max 2 automated rounds.
+  - Optionally triggers a local or SSH-proxied (`--host`) native wake primitive
+    (Codex daemon queue, Claude Code background resume, Zellij TUI message,
+    local Antigravity new conversation, or Hermes send).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+DEFAULT_BOARD_URL = "http://127.0.0.1:4100/api/board"
+DEFAULT_HERMES_BIN = "hermes"
+REMOTE_HERMES_SENTINEL = "__REMOTE_HERMES_BIN__"
+VALID_EXPECT = ("action", "review", "blocker", "result", "fyi")
+
+HOST_ALIAS_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+CHANNEL_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_-]*)*\Z")
+MSG_TARGET_RE = re.compile(r"\A#?(?:\d+|(?:msg|thr)_[0-9a-f_-]+|key:[A-Za-z0-9._:/-]+)\Z")
+PROFILE_RE = re.compile(
+    r"\A[A-Za-z][A-Za-z0-9-]*(?:/[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*\Z"
+)
+CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+MEDIA_DIRECTIVE_RE = re.compile(r"(?i)\bMEDIA:")
+MAX_POINTER_LEN = 400
+WAKE_TIMEOUT_SECONDS = 60
+
+
+def validate_host_alias(host: str) -> str:
+    if not HOST_ALIAS_RE.fullmatch(host):
+        raise ValueError(
+            f"INVALID_HOST_ALIAS: {host!r} must match {HOST_ALIAS_RE.pattern}"
+        )
+    return host
+
+
+def validate_board_target(target: str) -> str:
+    if CHANNEL_RE.fullmatch(target) or MSG_TARGET_RE.fullmatch(target):
+        return target
+    raise ValueError(
+        f"INVALID_BOARD_TARGET: {target!r} must be a channel path or message/thread ID."
+    )
+
+
+def validate_profile(profile: str) -> str:
+    if not PROFILE_RE.fullmatch(profile):
+        raise ValueError(
+            f"INVALID_PROFILE: {profile!r} must match {PROFILE_RE.pattern}"
+        )
+    return profile
+
+
+def validate_option_value(name: str, value: str) -> str:
+    if not value or value.startswith("-") or CONTROL_CHARS_RE.search(value):
+        raise ValueError(
+            f"INVALID_VALUE: {name} must be non-empty, not start with '-', "
+            "and contain no control characters."
+        )
+    return value
+
+
+def sanitize_token(value: str, max_len: int = 120) -> str:
+    no_ctrl = CONTROL_CHARS_RE.sub(" ", value)
+    collapsed = " ".join(no_ctrl.split())
+    neutralized = MEDIA_DIRECTIVE_RE.sub("MEDIA_REF:", collapsed)
+    return neutralized[:max_len]
+
+
+def resolve_vb_url_args_and_env(
+    explicit_url: str | None,
+) -> tuple[list[str], dict[str, str]]:
+    env = dict(os.environ)
+    if explicit_url is not None:
+        cleaned = explicit_url.strip()
+        if not cleaned or CONTROL_CHARS_RE.search(cleaned):
+            raise ValueError("INVALID_URL: --url must be non-empty without control characters.")
+        return [f"--url={cleaned}"], env
+    if any(
+        env.get(k, "").strip() for k in ("BOARD_URL", "BOARD_NAME", "VERCEL_ORG_ID")
+    ):
+        return [], env
+    env["BOARD_URL"] = DEFAULT_BOARD_URL
+    return [], env
+
+
+def build_pointer(
+    *,
+    channel: str,
+    msg_id: str,
+    expect: str,
+    profile: str,
+    ref: str | None = None,
+) -> str:
+    ch_raw = validate_board_target(channel)
+    ch_read = ch_raw.lstrip("#") if MSG_TARGET_RE.fullmatch(ch_raw) else ch_raw
+    mid = sanitize_token(msg_id or "latest", 40)
+    exp = sanitize_token(expect, 20)
+    prof = validate_profile(profile)
+    ref_part = f" ref={sanitize_token(ref, 80)}" if ref else ""
+    pointer = (
+        f"[Board {ch_read} msg={mid} expect={exp}{ref_part} from={prof}] "
+        f"Read: vb read {ch_read}"
+    )
+    return pointer[:MAX_POINTER_LEN]
+
+
+def extract_msg_id(raw_json: str) -> str:
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return ""
+    if isinstance(data, dict):
+        msg = data.get("message")
+        if isinstance(msg, dict) and msg.get("id"):
+            return str(msg["id"])
+        for key in ("id", "messageId", "cursor"):
+            if data.get(key):
+                return str(data[key])
+    return ""
+
+
+def build_wake_cmds(
+    args: argparse.Namespace, pointer: str, *, remote: bool = False
+) -> list[list[str]]:
+    cmds: list[list[str]] = []
+    if args.wake_codex:
+        cmds.append(
+            [
+                "codex",
+                "queue",
+                f"--thread={args.wake_codex}",
+                f"--message={pointer}",
+                "--resume",
+            ]
+        )
+    if args.wake_claude:
+        cmds.append(["claude", "--bg", "--resume", args.wake_claude, "--", pointer])
+    if args.wake_zellij:
+        z_cmd = ["send-zellij-message", f"--zellij-session={args.wake_zellij}"]
+        if args.wake_zellij_tab:
+            z_cmd.append(f"--tab-name={args.wake_zellij_tab}")
+        if args.replace_claude_suggestion:
+            z_cmd.append("--replace-claude-suggestion")
+        z_cmd.extend([f"--text={pointer}", "--execute", "--submit=enter"])
+        cmds.append(z_cmd)
+    if args.wake_agy_new:
+        cmds.append(["antigravity-conversation", "create", f"--prompt={pointer}"])
+    if args.wake_hermes:
+        hermes_bin = (
+            REMOTE_HERMES_SENTINEL
+            if remote
+            else (os.environ.get("HERMES_BIN", "").strip() or DEFAULT_HERMES_BIN)
+        )
+        cmds.append([hermes_bin, "send", f"--to={args.wake_hermes}", "--", pointer])
+    return cmds
+
+
+def wrap_ssh_cmd(host: str, cmd: list[str]) -> list[str]:
+    safe_host = validate_host_alias(host)
+    if cmd and cmd[0] == REMOTE_HERMES_SENTINEL:
+        exec_cmd = f'"${{HERMES_BIN:-hermes}}" {shlex.join(cmd[1:])}'
+    else:
+        exec_cmd = shlex.join(cmd)
+    inner_script = (
+        '[ -f "$HOME/pro/botfiles/.botenv" ] && . "$HOME/pro/botfiles/.botenv"; '
+        f"exec {exec_cmd}"
+    )
+    return [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=3",
+        "--",
+        safe_host,
+        f"bash -lc {shlex.quote(inner_script)}",
+    ]
+
+
+def _validate_post_args(args: argparse.Namespace) -> tuple[bool, str | None]:
+    if args.round is not None:
+        if args.round < 1:
+            print(f"INVALID_ROUND: round={args.round} must be >= 1.", file=sys.stderr)
+            return False, None
+        if args.round > 2 and not args.force:
+            print(
+                f"MAX_ROUNDS_EXCEEDED: round={args.round} exceeds automated limit of 2 "
+                "(pass --force to override).",
+                file=sys.stderr,
+            )
+            return False, None
+
+    if args.body.strip() == "-":
+        print(
+            "INVALID_BODY: bare '-' is rejected (vb treats it as stdin).",
+            file=sys.stderr,
+        )
+        return False, None
+
+    if args.wake_zellij_tab and not args.wake_zellij:
+        print(
+            "INVALID_FLAG_COMBO: --wake-zellij-tab requires --wake-zellij.",
+            file=sys.stderr,
+        )
+        return False, None
+
+    try:
+        validate_board_target(args.channel)
+        validate_profile(args.profile)
+        for flag_name, val in (
+            ("--wake-codex", args.wake_codex),
+            ("--wake-claude", args.wake_claude),
+            ("--wake-zellij", args.wake_zellij),
+            ("--wake-zellij-tab", args.wake_zellij_tab),
+            ("--wake-hermes", args.wake_hermes),
+        ):
+            if val is not None:
+                validate_option_value(flag_name, val)
+        if args.host is not None:
+            validate_host_alias(args.host)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return False, None
+
+    has_wake_target = any(
+        [
+            args.wake_codex,
+            args.wake_claude,
+            args.wake_zellij,
+            args.wake_agy_new,
+            args.wake_hermes,
+        ]
+    )
+    if args.host is not None:
+        if not has_wake_target:
+            print(
+                "HOST_WITHOUT_WAKE_TARGET: --host requires at least one --wake-* flag.",
+                file=sys.stderr,
+            )
+            return False, None
+        if args.wake_agy_new:
+            print(
+                "WAKE_AGY_REMOTE_UNSUPPORTED: --wake-agy-new requires local "
+                "ANTIGRAVITY_LS_ADDRESS/ANTIGRAVITY_CSRF_TOKEN and cannot be used "
+                "with --host (arm 'board-wake wait' inside the target session instead).",
+                file=sys.stderr,
+            )
+            return False, None
+
+    clean_ref = sanitize_token(args.ref, 200) if args.ref is not None else None
+    if clean_ref == "":
+        clean_ref = None
+    return True, clean_ref
+
+
+def cmd_post(args: argparse.Namespace) -> int:
+    ok, clean_ref = _validate_post_args(args)
+    if not ok:
+        return 2
+
+    try:
+        url_args, vb_env = resolve_vb_url_args_and_env(args.url)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    vb_cmd = [
+        "vb",
+        "post",
+        "--as",
+        args.profile,
+        *url_args,
+        "--label",
+        f"expect={args.expect}",
+        "--json",
+    ]
+    if args.round is not None:
+        vb_cmd.extend(["--label", f"round={args.round}"])
+    if clean_ref is not None:
+        vb_cmd.extend(["--label", f"ref={clean_ref}"])
+    vb_cmd.extend(["--", args.channel, args.body])
+
+    if args.dry_run:
+        print(f"DRY_RUN_BOARD_CMD: {shlex.join(vb_cmd)}")
+        msg_id = "<new-id>"
+    else:
+        proc = subprocess.run(vb_cmd, capture_output=True, text=True, env=vb_env)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        if proc.returncode != 0:
+            if not proc.stderr and proc.stdout:
+                sys.stderr.write(proc.stdout)
+            return proc.returncode
+        msg_id = extract_msg_id(proc.stdout)
+        print(proc.stdout.strip())
+
+    if args.expect == "fyi":
+        print("SILENT_FYI_NO_WAKE")
+        return 0
+
+    pointer = build_pointer(
+        channel=args.channel,
+        msg_id=msg_id,
+        expect=args.expect,
+        profile=args.profile,
+        ref=clean_ref,
+    )
+    raw_wake_cmds = build_wake_cmds(args, pointer, remote=bool(args.host))
+    if not raw_wake_cmds:
+        return 0
+
+    final_cmds = (
+        [wrap_ssh_cmd(args.host, c) for c in raw_wake_cmds]
+        if args.host
+        else raw_wake_cmds
+    )
+    for cmd in final_cmds:
+        if args.dry_run:
+            print(f"DRY_RUN_WAKE_CMD: {shlex.join(cmd)}")
+        else:
+            print(f"WAKE_EXEC: {shlex.join(cmd)}", flush=True)
+            try:
+                res = subprocess.run(cmd, text=True, timeout=WAKE_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                print(
+                    f"WAKE_TIMEOUT ({WAKE_TIMEOUT_SECONDS}s): {cmd[0]}",
+                    file=sys.stderr,
+                )
+                return 124
+            if res.returncode != 0:
+                print(
+                    f"WAKE_FAILED (exit {res.returncode}): {cmd[0]}",
+                    file=sys.stderr,
+                )
+                return res.returncode
+    return 0
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    try:
+        validate_profile(args.profile)
+        if args.channel:
+            validate_board_target(args.channel)
+        url_args, vb_env = resolve_vb_url_args_and_env(args.url)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    vb_cmd = [
+        "vb",
+        "wait",
+        "--as",
+        args.profile,
+        *url_args,
+        f"--timeout={args.timeout}",
+    ]
+    if args.mentions is not None:
+        if args.mentions in ("__SELF__", "me"):
+            vb_cmd.append("--mentions")
+        else:
+            handle = args.mentions if "@" in args.mentions else f"@{args.mentions}"
+            vb_cmd.append(f"--mentions={handle}")
+    if args.after:
+        vb_cmd.append(f"--after={args.after}")
+    if args.channel:
+        vb_cmd.extend(["--", args.channel])
+    return subprocess.run(vb_cmd, env=vb_env).returncode
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Native wake shim for Vercel Board (`vb`)."
+    )
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    p_post = sub.add_parser(
+        "post", help="Post or reply on Board with optional local or SSH native wake."
+    )
+    p_post.add_argument(
+        "--channel", required=True, help="Channel path or message ID to reply to."
+    )
+    p_post.add_argument(
+        "--as", dest="profile", required=True, help="Board agent profile (e.g. agy/task)."
+    )
+    p_post.add_argument(
+        "--expect",
+        required=True,
+        choices=VALID_EXPECT,
+        help="Silence-by-default wake policy.",
+    )
+    p_post.add_argument("--body", required=True, help="Message body.")
+    p_post.add_argument(
+        "--round",
+        type=int,
+        default=None,
+        help="Automated review/rework round (1 or 2; >2 blocked without --force).",
+    )
+    p_post.add_argument(
+        "--ref", default=None, help="Tracker or immutable artifact reference."
+    )
+    p_post.add_argument(
+        "--url",
+        default=None,
+        help="Board API URL override (defaults to $BOARD_URL / hosted config).",
+    )
+    p_post.add_argument(
+        "--host",
+        default=None,
+        help="Validated SSH host alias to execute --wake-* command(s) remotely.",
+    )
+    p_post.add_argument(
+        "--wake-codex", default=None, help="Wake Codex daemon thread UUID or name."
+    )
+    p_post.add_argument(
+        "--wake-claude",
+        default=None,
+        help="Wake Claude Code session ID via --bg --resume.",
+    )
+    p_post.add_argument(
+        "--wake-zellij",
+        default=None,
+        help="Wake Zellij session via send-zellij-message.",
+    )
+    p_post.add_argument(
+        "--wake-zellij-tab",
+        default=None,
+        help="Optional Zellij tab name override for --wake-zellij.",
+    )
+    p_post.add_argument(
+        "--replace-claude-suggestion",
+        action="store_true",
+        help="Pass --replace-claude-suggestion when using --wake-zellij.",
+    )
+    p_post.add_argument(
+        "--wake-agy-new",
+        action="store_true",
+        help="Spawn a new local Antigravity conversation (local-only; cannot use with --host).",
+    )
+    p_post.add_argument(
+        "--wake-hermes", default=None, help="Wake Hermes target (platform:target)."
+    )
+    p_post.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview Board and wake commands without executing.",
+    )
+    p_post.add_argument(
+        "--force", action="store_true", help="Override max-rounds=2 circuit breaker."
+    )
+    p_post.set_defaults(func=cmd_post)
+
+    p_wait = sub.add_parser(
+        "wait", help="Zero-token blocking wait for mentions on Board."
+    )
+    p_wait.add_argument(
+        "channel", nargs="?", default=None, help="Optional channel path or message ID."
+    )
+    p_wait.add_argument(
+        "--as", dest="profile", required=True, help="Board agent profile."
+    )
+    p_wait.add_argument(
+        "--after", default=None, help="Only match messages after this cursor/ID."
+    )
+    p_wait.add_argument(
+        "--mentions",
+        nargs="?",
+        const="__SELF__",
+        default="__SELF__",
+        help="Handle to match (default: self; '@' added automatically if omitted).",
+    )
+    p_wait.add_argument(
+        "--timeout", default="30m", help="Wait timeout (e.g. 30s, 10m, 30m)."
+    )
+    p_wait.add_argument(
+        "--url",
+        default=None,
+        help="Board API URL override (defaults to $BOARD_URL / hosted config).",
+    )
+    p_wait.set_defaults(func=cmd_wait)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
