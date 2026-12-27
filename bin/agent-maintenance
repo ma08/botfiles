@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""Privacy-preserving local agent papercut logger and maintenance collector."""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import socket
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Iterable
+
+
+SCHEMA_VERSION = 1
+SEVERITIES = {"minor": 1, "major": 2, "blocker": 3}
+LOG_HARNESSES = {"codex", "claude", "antigravity", "other"}
+COLLECT_HARNESSES = {"codex", "claude", "antigravity"}
+REPOSITORY_CLASSIFICATIONS = {"public", "private", "local", "none"}
+TRIAGE_STATUSES = {"open", "proposed", "accepted", "rejected", "resolved"}
+CATEGORIES = {
+    "documentation",
+    "instruction",
+    "skill",
+    "tooling",
+    "workflow",
+    "environment",
+    "privacy",
+    "other",
+}
+SECRET_PATTERNS = [
+    re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\b\s*[:=]\s*\S+"),
+    re.compile(r"\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*"),
+    re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    re.compile(r"/(?:Users|home|srv)/[^\s\"']+"),
+]
+DOLLAR_SKILL_PATTERN = re.compile(r"\$([a-z][a-z0-9-]{2,62})\b")
+SLASH_SKILL_PATTERN = re.compile(r"(?:^|(?<=[\s\"'`(]))/([a-z][a-z0-9-]{2,62})(?=$|[\s\"'`),.;:!?])")
+PATH_SKILL_PATTERN = re.compile(
+    r"(?:^|[/\s\"'])"
+    r"(?:\.codex/skills|\.claude/skills|\.gemini/config/botfiles-skills|botfiles-skills|codex/skills|claude/skills|skills)/"
+    r"([a-z0-9][a-z0-9-]{1,62})/SKILL\.md"
+)
+ERROR_WORDS = re.compile(r"\b(error|failed|failure|exception|traceback|timed out|timeout)\b", re.I)
+_KNOWN_SKILLS: set[str] | None = None
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def state_root(value: str | None = None) -> Path:
+    root = value or os.environ.get("AGENT_MAINTENANCE_STATE")
+    return Path(root).expanduser() if root else Path.home() / ".local/state/agent-maintenance"
+
+
+def ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path, 0o700)
+
+
+def atomic_private_write(path: Path, data: str) -> None:
+    ensure_private_dir(path.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+        os.chmod(path, 0o600)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp_name)
+
+
+def redact(value: str) -> tuple[str, list[str]]:
+    text = " ".join(value.replace("\x00", "").split())
+    hits: list[str] = []
+    for index, pattern in enumerate(SECRET_PATTERNS, start=1):
+        if pattern.search(text):
+            hits.append(f"pattern-{index}")
+            text = pattern.sub("[REDACTED]", text)
+    return text[:500], hits
+
+
+def fingerprint(parts: Iterable[str]) -> str:
+    normalized = "\x1f".join(" ".join(part.lower().split()) for part in parts)
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+def opaque_source_id(machine: str | None = None) -> str:
+    identity = machine or os.environ.get("SYSTEM_NAME") or socket.gethostname()
+    return "src_" + hashlib.sha256(identity.encode()).hexdigest()[:12]
+
+
+def validate_event(event: dict[str, Any]) -> None:
+    required = {
+        "schema_version",
+        "event_id",
+        "timestamp",
+        "machine",
+        "harness",
+        "repository_classification",
+        "component",
+        "category",
+        "severity",
+        "summary",
+        "fingerprint",
+        "triage_status",
+    }
+    missing = required - event.keys()
+    if missing:
+        raise ValueError(f"missing event fields: {', '.join(sorted(missing))}")
+    if event["schema_version"] != SCHEMA_VERSION:
+        raise ValueError("unsupported schema version")
+    if event["harness"] not in LOG_HARNESSES:
+        raise ValueError("invalid harness")
+    if event["repository_classification"] not in REPOSITORY_CLASSIFICATIONS:
+        raise ValueError("invalid repository classification")
+    if event["triage_status"] not in TRIAGE_STATUSES:
+        raise ValueError("invalid triage status")
+    if event["severity"] not in SEVERITIES:
+        raise ValueError("invalid severity")
+    if event["category"] not in CATEGORIES:
+        raise ValueError("invalid category")
+    if not 8 <= len(event["summary"]) <= 500:
+        raise ValueError("summary must contain 8 to 500 characters")
+    if "\n" in event["summary"]:
+        raise ValueError("summary must be one line")
+
+
+def append_event(log_path: Path, event: dict[str, Any]) -> bool:
+    ensure_private_dir(log_path.parent)
+    lock_path = log_path.with_suffix(log_path.suffix + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        os.chmod(lock_path, 0o600)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if log_path.exists():
+            with log_path.open(encoding="utf-8", errors="replace") as existing:
+                for line in existing:
+                    try:
+                        if json.loads(line).get("fingerprint") == event["fingerprint"]:
+                            return False
+                    except json.JSONDecodeError:
+                        continue
+        encoded = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, encoded)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return True
+
+
+def command_log(args: argparse.Namespace) -> int:
+    summary, redactions = redact(args.summary)
+    if redactions and summary == "[REDACTED]":
+        raise ValueError("summary contained only sensitive content")
+    event_fingerprint = fingerprint(
+        [args.harness, args.repository_classification, args.component, args.category, summary]
+    )
+    event = {
+        "schema_version": SCHEMA_VERSION,
+        "event_id": "pc_" + event_fingerprint[:16],
+        "timestamp": args.timestamp or utc_now(),
+        "machine": os.environ.get("SYSTEM_NAME") or socket.gethostname(),
+        "harness": args.harness,
+        "session_pointer": args.session_pointer,
+        "repository_classification": args.repository_classification,
+        "component": args.component,
+        "category": args.category,
+        "severity": args.severity,
+        "summary": summary,
+        "evidence_pointer": args.evidence_pointer,
+        "fingerprint": event_fingerprint,
+        "triage_status": "open",
+        "redactions": redactions,
+    }
+    validate_event(event)
+    root = state_root(args.state_root)
+    changed = append_event(root / "papercuts.jsonl", event)
+    print(json.dumps({"ok": True, "changed": changed, "event_id": event["event_id"]}))
+    return 0
+
+
+def iter_json_values(value: Any, prefix: str = "") -> Iterable[tuple[str, Any]]:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            yield path, child
+            yield from iter_json_values(child, path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from iter_json_values(child, f"{prefix}[{index}]")
+
+
+def session_pointer(path: Path, harness: str) -> str:
+    stat = path.stat()
+    token = f"{harness}\x1f{path}\x1f{stat.st_ino}".encode()
+    return f"{harness}:" + hashlib.sha256(token).hexdigest()[:20]
+
+
+def looks_like_subagent(path: Path) -> bool:
+    lowered = "/".join(path.parts).lower()
+    return any(marker in lowered for marker in ("/subagents/", "/subagent/", "agent-"))
+
+
+def known_skill_names() -> set[str]:
+    global _KNOWN_SKILLS
+    if _KNOWN_SKILLS is not None:
+        return _KNOWN_SKILLS
+    repo_root = Path(__file__).resolve().parents[1]
+    configured = os.environ.get("AGENT_MAINTENANCE_SKILL_ROOTS", "")
+    roots = [Path(item).expanduser() for item in configured.split(os.pathsep) if item]
+    roots.extend(
+        [
+            repo_root / "codex/skills",
+            repo_root / "claude/skills",
+            Path.home() / ".codex/skills",
+            Path.home() / ".claude/skills",
+            Path.home() / ".gemini/config/botfiles-skills",
+            Path.home() / "pro/botfiles/codex/skills",
+            Path.home() / "pro/botfiles/claude/skills",
+        ]
+    )
+    names: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        with contextlib.suppress(OSError):
+            names.update(path.name.lower() for path in root.iterdir() if (path / "SKILL.md").is_file())
+    _KNOWN_SKILLS = names
+    return names
+
+
+def skill_names(text: str) -> list[str]:
+    window = text[:5000]
+    names = [match.group(1) for match in DOLLAR_SKILL_PATTERN.finditer(window)]
+    names.extend(match.group(1) for match in SLASH_SKILL_PATTERN.finditer(window))
+    names.extend(match.group(1).lower() for match in PATH_SKILL_PATTERN.finditer(window))
+    known = known_skill_names()
+    return [name for name in names if not known or name in known]
+
+
+def analyze_record(obj: dict[str, Any], harness: str) -> tuple[list[str], bool, list[str]]:
+    tools: list[str] = []
+    skills: list[str] = []
+    has_error = False
+    if harness == "codex":
+        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+        payload_type = payload.get("type")
+        if obj.get("type") == "response_item" and payload_type in {
+            "function_call",
+            "custom_tool_call",
+        }:
+            name = payload.get("name")
+            if isinstance(name, str):
+                tools.append(name)
+            arguments = payload.get("arguments") or payload.get("input")
+            if isinstance(arguments, str):
+                skills.extend(skill_names(arguments))
+        elif obj.get("type") == "response_item" and payload_type in {
+            "function_call_output",
+            "custom_tool_call_output",
+        }:
+            output = payload.get("output")
+            if isinstance(output, str):
+                has_error = bool(
+                    re.search(r'(?i)(?:^|\n)(?:error|failed):|"isError"\s*:\s*true', output[:3000])
+                )
+            elif isinstance(output, dict):
+                has_error = bool(output.get("isError") or output.get("is_error"))
+        elif obj.get("type") == "event_msg":
+            if payload_type == "patch_apply_end":
+                has_error = payload.get("success") is False
+            elif payload_type == "mcp_tool_call_end":
+                result = payload.get("result")
+                if isinstance(result, dict):
+                    has_error = bool(result.get("isError") or result.get("is_error"))
+        if obj.get("type") == "event_msg" and payload_type == "user_message":
+            message = payload.get("message")
+            if isinstance(message, str):
+                skills.extend(skill_names(message))
+    elif harness == "antigravity":
+        record_type = obj.get("type")
+        if record_type == "USER_INPUT":
+            content = obj.get("content")
+            if isinstance(content, str):
+                skills.extend(skill_names(content))
+        elif record_type == "PLANNER_RESPONSE":
+            tool_calls = obj.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for call in tool_calls:
+                    if not isinstance(call, dict):
+                        continue
+                    name = call.get("name")
+                    if isinstance(name, str):
+                        tools.append(name)
+                    call_args = call.get("args")
+                    if isinstance(call_args, str):
+                        skills.extend(skill_names(call_args))
+                    elif isinstance(call_args, dict):
+                        skills.extend(skill_names(json.dumps(call_args, separators=(",", ":"))))
+        elif record_type == "GENERIC":
+            status = str(obj.get("status") or "").upper()
+            if status in {"ERROR", "FAILED", "CANCELLED"}:
+                has_error = True
+            content = obj.get("content")
+            if isinstance(content, str):
+                has_error = has_error or bool(
+                    re.search(
+                        r'(?i)(?:^|\n)(?:error:|failed:|command exited with code [1-9])|"isError"\s*:\s*true',
+                        content[:3000],
+                    )
+                )
+            tool_results = obj.get("tool_results")
+            if isinstance(tool_results, list):
+                for item in tool_results:
+                    if isinstance(item, dict) and (
+                        item.get("isError")
+                        or item.get("is_error")
+                        or str(item.get("status") or "").upper() in {"ERROR", "FAILED"}
+                    ):
+                        has_error = True
+    else:
+        if obj.get("isSidechain") is True or obj.get("agentId"):
+            return [], False, []
+        attribution = obj.get("attributionSkill")
+        if (
+            isinstance(attribution, str)
+            and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}", attribution)
+            and (not known_skill_names() or attribution in known_skill_names())
+        ):
+            skills.append(attribution)
+        message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        content = message.get("content") if isinstance(message.get("content"), list) else []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            block_type = block.get("type")
+            if block_type == "tool_use" and isinstance(block.get("name"), str):
+                tools.append(block["name"])
+                tool_input = block.get("input")
+                if isinstance(tool_input, str):
+                    skills.extend(skill_names(tool_input))
+                elif isinstance(tool_input, dict):
+                    skills.extend(skill_names(json.dumps(tool_input, separators=(",", ":"))))
+            elif block_type == "tool_result":
+                has_error = has_error or bool(block.get("is_error"))
+            elif block_type == "text" and obj.get("type") == "user" and isinstance(block.get("text"), str):
+                skills.extend(skill_names(block["text"]))
+        if obj.get("type") == "user" and isinstance(message.get("content"), str):
+            skills.extend(skill_names(message["content"]))
+        tool_result = obj.get("toolUseResult")
+        if isinstance(tool_result, dict):
+            has_error = has_error or bool(tool_result.get("isError") or tool_result.get("is_error"))
+    safe_tools = [re.sub(r"[^A-Za-z0-9_.:-]", "", name)[:80] for name in tools]
+    return [name for name in safe_tools if name], has_error, skills
+
+
+def load_cursor(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"schema_version": SCHEMA_VERSION, "files": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid cursor: {exc}") from exc
+    if data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("files"), dict):
+        raise ValueError("invalid cursor schema")
+    return data
+
+
+def scan_file(path: Path, offset: int, harness: str) -> tuple[dict[str, Any], int]:
+    counts: collections.Counter[str] = collections.Counter()
+    tools: collections.Counter[str] = collections.Counter()
+    skills: collections.Counter[str] = collections.Counter()
+    malformed = 0
+    lines = 0
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        if offset and handle.tell() > path.stat().st_size:
+            handle.seek(0)
+        while True:
+            line_start = handle.tell()
+            raw_line = handle.readline()
+            if not raw_line:
+                break
+            if not raw_line.endswith(b"\n"):
+                handle.seek(line_start)
+                break
+            lines += 1
+            try:
+                obj = json.loads(raw_line)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                malformed += 1
+                continue
+            record_tools, record_has_error, record_skills = analyze_record(obj, harness)
+            tools.update(record_tools)
+            skills.update(record_skills)
+            if record_has_error:
+                counts["errors"] += 1
+            counts["records"] += 1
+        end_offset = handle.tell()
+    return {
+        "harness": harness,
+        "pointer": session_pointer(path, harness),
+        "records": counts["records"],
+        "lines": lines,
+        "malformed_records": malformed,
+        "error_signals": counts["errors"],
+        "tool_counts": dict(tools.most_common(25)),
+        "skill_counts": dict(skills.most_common(25)),
+    }, end_offset
+
+
+def discover_files(roots: list[str], lookback_days: int, max_files: int) -> list[Path]:
+    cutoff = dt.datetime.now().timestamp() - lookback_days * 86400
+    discovered: list[Path] = []
+    for root_text in roots:
+        root = Path(root_text).expanduser()
+        if root.is_file() and root.suffix == ".jsonl":
+            candidates = [root]
+        elif root.is_dir():
+            candidates = (path for path in root.rglob("*.jsonl") if path.name != "transcript_full.jsonl")
+        else:
+            continue
+        for path in candidates:
+            try:
+                if path.stat().st_mtime >= cutoff and not looks_like_subagent(path):
+                    discovered.append(path)
+            except OSError:
+                continue
+    return sorted(set(discovered), key=lambda item: item.stat().st_mtime, reverse=True)[:max_files]
+
+
+def command_collect(args: argparse.Namespace) -> int:
+    root = state_root(args.state_root)
+    cursor_path = root / "cursors" / f"{args.cursor_key}.json"
+    cursor = load_cursor(cursor_path)
+    files = discover_files(args.transcript_root, args.lookback_days, args.max_files)
+    findings: list[dict[str, Any]] = []
+    next_files = dict(cursor["files"])
+    failures: list[str] = []
+    for path in files:
+        path_key = hashlib.sha256(str(path).encode()).hexdigest()
+        stat = path.stat()
+        prior = cursor["files"].get(path_key, {})
+        offset = int(prior.get("offset", 0)) if prior.get("inode") == stat.st_ino else 0
+        if stat.st_size < offset:
+            offset = 0
+        try:
+            finding, end_offset = scan_file(path, offset, args.harness)
+            findings.append(finding)
+            next_files[path_key] = {
+                "inode": stat.st_ino,
+                "offset": end_offset,
+                "mtime_ns": stat.st_mtime_ns,
+                "pointer": finding["pointer"],
+            }
+        except OSError as exc:
+            failures.append(f"{session_pointer(path, args.harness)}:{exc.__class__.__name__}")
+    findings.sort(
+        key=lambda item: (
+            item["error_signals"] * 5 + len(item["tool_counts"]) + len(item["skill_counts"]),
+            item["pointer"],
+        ),
+        reverse=True,
+    )
+    selected = findings[: args.deep_review_limit]
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": utc_now(),
+        "source_id": opaque_source_id(),
+        "harness": args.harness,
+        "lookback_days": args.lookback_days,
+        "files_discovered": len(files),
+        "files_scanned": len(findings),
+        "representative_sessions": selected,
+        "aggregate": {
+            "records": sum(item["records"] for item in findings),
+            "malformed_records": sum(item["malformed_records"] for item in findings),
+            "error_signals": sum(item["error_signals"] for item in findings),
+        },
+        "partial": bool(failures),
+        "failures": failures,
+        "privacy": {"raw_transcript_included": False, "raw_paths_included": False},
+    }
+    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    if args.output:
+        atomic_private_write(Path(args.output).expanduser(), encoded)
+    else:
+        print(encoded, end="")
+    if args.commit_cursor and not failures:
+        next_cursor = {
+            "schema_version": SCHEMA_VERSION,
+            "accepted_at": utc_now(),
+            "source_id": payload["source_id"],
+            "files": next_files,
+        }
+        atomic_private_write(cursor_path, json.dumps(next_cursor, indent=2, sort_keys=True) + "\n")
+    return 2 if failures else 0
+
+
+def read_json_or_jsonl(path: Path) -> list[dict[str, Any]]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if path.suffix == ".jsonl":
+        result = []
+        for line in text.splitlines():
+            with contextlib.suppress(json.JSONDecodeError):
+                value = json.loads(line)
+                if isinstance(value, dict):
+                    result.append(value)
+        return result
+    value = json.loads(text)
+    return value if isinstance(value, list) else [value]
+
+
+def command_report(args: argparse.Namespace) -> int:
+    explicit: dict[str, dict[str, Any]] = {}
+    sessions: list[dict[str, Any]] = []
+    for input_text in args.input:
+        path = Path(input_text).expanduser()
+        for value in read_json_or_jsonl(path):
+            if "fingerprint" in value:
+                existing = explicit.get(value["fingerprint"])
+                if not existing:
+                    explicit[value["fingerprint"]] = value
+                else:
+                    existing["occurrences"] = existing.get("occurrences", 1) + 1
+            sessions.extend(value.get("representative_sessions", []))
+    ranked = sorted(
+        explicit.values(),
+        key=lambda item: (
+            SEVERITIES.get(item.get("severity", "minor"), 1) * 10
+            + int(item.get("occurrences", 1)),
+            item.get("timestamp", ""),
+        ),
+        reverse=True,
+    )
+    lines = [
+        "# Agent maintenance review",
+        "",
+        f"Generated: {utc_now()}",
+        "",
+        "This report contains sanitized summaries and opaque source pointers only.",
+        "",
+        "## Explicit papercuts",
+        "",
+    ]
+    if ranked:
+        for item in ranked:
+            lines.append(
+                f"- [{item.get('severity', 'minor')}] {item.get('component', 'unknown')}: "
+                f"{item.get('summary', 'No summary')} (evidence: {item.get('evidence_pointer') or 'none'})"
+            )
+    else:
+        lines.append("- No explicit papercuts in the supplied inputs.")
+    lines.extend(["", "## Representative session signals", ""])
+    if sessions:
+        for item in sessions[: args.limit]:
+            lines.append(
+                f"- `{item.get('pointer', 'unknown')}`: {item.get('error_signals', 0)} error signals, "
+                f"{len(item.get('tool_counts', {}))} tools, {len(item.get('skill_counts', {}))} skills."
+            )
+    else:
+        lines.append("- No representative session signals in the supplied inputs.")
+    lines.extend(
+        [
+            "",
+            "## Approval boundary",
+            "",
+            "This packet is report-and-propose only. It does not authorize edits, commits, pushes, tickets, or messages.",
+            "",
+        ]
+    )
+    output = "\n".join(lines)
+    if args.output:
+        atomic_private_write(Path(args.output).expanduser(), output)
+    else:
+        print(output)
+    return 0
+
+
+def command_export_papercuts(args: argparse.Namespace) -> int:
+    root = state_root(args.state_root)
+    log_path = root / "papercuts.jsonl"
+    exported: list[dict[str, Any]] = []
+    if log_path.exists():
+        for event in read_json_or_jsonl(log_path):
+            try:
+                validate_event(event)
+            except ValueError:
+                continue
+            summary, _ = redact(event["summary"])
+            pointer_source = event.get("evidence_pointer") or event.get("session_pointer") or event["event_id"]
+            exported.append(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "event_id": event["event_id"],
+                    "timestamp": event["timestamp"],
+                    "source_id": opaque_source_id(event.get("machine")),
+                    "repository_classification": event["repository_classification"],
+                    "component": event["component"],
+                    "category": event["category"],
+                    "severity": event["severity"],
+                    "summary": summary,
+                    "evidence_pointer": "evt:" + hashlib.sha256(str(pointer_source).encode()).hexdigest()[:16],
+                    "fingerprint": event["fingerprint"],
+                    "triage_status": event["triage_status"],
+                }
+            )
+    encoded = json.dumps(exported, indent=2, sort_keys=True) + "\n"
+    if args.output:
+        atomic_private_write(Path(args.output).expanduser(), encoded)
+    else:
+        print(encoded, end="")
+    return 0
+
+
+def command_provenance(args: argparse.Namespace) -> int:
+    manifest_path = Path(args.manifest).expanduser()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    known = {entry["skill"]: entry for entry in manifest.get("skills", [])}
+    roots = [Path(item).expanduser() for item in args.skill_root]
+    inventory = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for skill_dir in sorted(path for path in root.iterdir() if (path / "SKILL.md").is_file()):
+            entry = known.get(skill_dir.name)
+            inventory.append(
+                {
+                    "skill": skill_dir.name,
+                    "classification": entry.get("classification", "local") if entry else "unmanifested",
+                    "source": entry.get("source") if entry else None,
+                    "license": entry.get("license", "unverified") if entry else "unverified",
+                    "update_policy": entry.get("update_policy", "manual-review") if entry else "manual-review",
+                    "manifested": bool(entry),
+                }
+            )
+    print(json.dumps({"schema_version": SCHEMA_VERSION, "skills": inventory}, indent=2, sort_keys=True))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    log_parser = subparsers.add_parser("log", help="append one sanitized papercut event")
+    log_parser.add_argument("--summary", required=True)
+    log_parser.add_argument("--component", required=True)
+    log_parser.add_argument("--category", choices=sorted(CATEGORIES), required=True)
+    log_parser.add_argument("--severity", choices=sorted(SEVERITIES), default="minor")
+    log_parser.add_argument("--harness", choices=sorted(LOG_HARNESSES), required=True)
+    log_parser.add_argument("--repository-classification", choices=sorted(REPOSITORY_CLASSIFICATIONS), default="none")
+    log_parser.add_argument("--session-pointer")
+    log_parser.add_argument("--evidence-pointer")
+    log_parser.add_argument("--timestamp")
+    log_parser.add_argument("--state-root")
+    log_parser.set_defaults(func=command_log)
+
+    collect_parser = subparsers.add_parser("collect", help="collect sanitized local JSONL signals")
+    collect_parser.add_argument("--harness", choices=sorted(COLLECT_HARNESSES), required=True)
+    collect_parser.add_argument("--transcript-root", action="append", required=True)
+    collect_parser.add_argument("--lookback-days", type=int, default=14)
+    collect_parser.add_argument("--deep-review-limit", type=int, default=30)
+    collect_parser.add_argument("--max-files", type=int, default=5000)
+    collect_parser.add_argument("--cursor-key", required=True)
+    collect_parser.add_argument("--state-root")
+    collect_parser.add_argument("--output")
+    collect_parser.add_argument("--commit-cursor", action="store_true")
+    collect_parser.set_defaults(func=command_collect)
+
+    report_parser = subparsers.add_parser("report", help="render a sanitized review packet")
+    report_parser.add_argument("--input", action="append", required=True)
+    report_parser.add_argument("--output")
+    report_parser.add_argument("--limit", type=int, default=30)
+    report_parser.set_defaults(func=command_report)
+
+    export_parser = subparsers.add_parser(
+        "export-papercuts", help="export sanitized explicit events without machine identity or raw pointers"
+    )
+    export_parser.add_argument("--state-root")
+    export_parser.add_argument("--output")
+    export_parser.set_defaults(func=command_export_papercuts)
+
+    provenance_parser = subparsers.add_parser("provenance", help="inventory skill provenance")
+    provenance_parser.add_argument("--manifest", required=True)
+    provenance_parser.add_argument("--skill-root", action="append", required=True)
+    provenance_parser.set_defaults(func=command_provenance)
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        return args.func(args)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error": exc.__class__.__name__, "message": str(exc)}), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/agent-maintenance/papercut-v1.schema.json",
+  "title": "Agent papercut event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "timestamp",
+    "machine",
+    "harness",
+    "repository_classification",
+    "component",
+    "category",
+    "severity",
+    "summary",
+    "fingerprint",
+    "triage_status"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "event_id": {"type": "string", "pattern": "^pc_[a-f0-9]{16}$"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "machine": {"type": "string", "minLength": 1},
+    "harness": {"enum": ["codex", "claude", "antigravity", "other"]},
+    "session_pointer": {"type": ["string", "null"]},
+    "repository_classification": {"enum": ["public", "private", "local", "none"]},
+    "component": {"type": "string", "minLength": 1, "maxLength": 120},
+    "category": {"enum": ["documentation", "instruction", "skill", "tooling", "workflow", "environment", "privacy", "other"]},
+    "severity": {"enum": ["minor", "major", "blocker"]},
+    "summary": {"type": "string", "minLength": 8, "maxLength": 500},
+    "evidence_pointer": {"type": ["string", "null"]},
+    "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "triage_status": {"enum": ["open", "proposed", "accepted", "rejected", "resolved"]},
+    "redactions": {"type": "array", "items": {"type": "string"}}
+  }
+}

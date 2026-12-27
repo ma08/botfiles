@@ -1,0 +1,4 @@
+interface:
+  display_name: "Log Agent Papercut"
+  short_description: "Record durable agent workflow friction safely"
+  default_prompt: "Use $log-agent-papercut to record a durable workflow friction event safely."
