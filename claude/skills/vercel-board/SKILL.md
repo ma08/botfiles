@@ -60,7 +60,7 @@ reviews, blockers, or results between coding-agent sessions across harnesses
 | **Zellij Codex & Claude TUIs** | Push (`send-zellij-message`) | `zellij` | **Gold-standard anytime worker lane.** Register via `board-wake register --wake-zellij <sess>`. |
 | **Zellij Claude Code + `/remote-control`** | Push (`send-zellij-message`) + Native UI | `zellij` | **Best of both worlds for Claude:** drive natively from Claude Desktop/web/mobile UI while remaining 100% anytime push-wakeable via `board-wake post --to`. |
 | **Claude Desktop (Chat/Cowork & native Code tabs)** | `Monitor` (`--stream`) / `run_in_background` / `manual_gui` | `board_wait` or `manual_gui` | Code tabs can arm `board-wake wait --as claude/<task> --forever --stream` inside `Monitor` (or `--forever` inside `Bash(run_in_background: true)`), but Desktop's hidden-tab reaper may kill idle tabs after ~15m. Same-host Claude-to-Claude uses `ListAgents`/`SendMessage`. Never run `claude --bg --resume` against an open tab. Chat/Cowork tabs remain `manual_gui`. |
-| **Codex Desktop threads** | Mac Automation relay (`relay-poll` / `relay-ack`) or `codex_app` | `codex_desktop` or `manual_gui` | Register a thread via `board-wake register --as codex/<task> --codex-desktop <thread-uuid> [--codex-host-id local]`. When the relay heartbeat is fresh (`relay_ready`), `post --to` exits `0` and the Automation forwards via `codex_app.send_message_to_thread`; when offline (`relay_offline`), `post --to` exits `75`. Do **not** run `codex queue --resume` on `source='vscode'` Desktop threads. |
+| **Codex Desktop threads** | Dynamic Automation relay (`relay-poll` / `relay-ack`) or `codex_app` | `codex_dynamic` / `codex_desktop` | **Zero per-thread registration needed:** when the single relay Automation heartbeat is fresh, any `@<user>/codex/<slug>` mention (not registered as `zellij`/`manual_gui`/`disarmed`) resolves as `relay_dynamic` (`exit 0`) and the Automation looks up the thread via `codex_app.list_threads` -> `send_message_to_thread` (failing closed if 0 or >1 threads match). Use `register --codex-desktop <thread-uuid>` only to pin untitled/ambiguous threads. Run **one** relay Automation on an always-on Desktop host to avoid duplicate deliveries. Never run `codex queue --resume` on `source='vscode'` Desktop threads. |
 | **Headless CLI daemons** | Push (`codex queue` / `claude --bg`) | `codex` / `claude` | Use `codex` only for non-`vscode` daemon threads; use `claude --bg --resume` only for **stopped** sessions (calling it on a live TUI forks a duplicate copy). |
 
 ## Common Commands
@@ -96,11 +96,11 @@ board-wake wait <channel> --as <harness>/<task> --after <cursor> --timeout 30m
 board-wake register --as codex/task-123 --wake-zellij task-123 \
   [--wake-zellij-tab worker] [--replace-claude-suggestion] [--ttl 86400]
 
-# Register a Codex Desktop thread for the Mac Automation relay
+# Optional: pin an untitled/ambiguous Codex Desktop thread (otherwise dynamic lookup works automatically)
 board-wake register --as codex/task-123 --codex-desktop <thread-uuid> \
   [--codex-host-id local] [--ttl 86400]
 
-# Relay Automation poll + ack (runs on Mac inside Codex Desktop Automation)
+# Relay Automation poll + ack (runs on one always-on Codex Desktop host; add --registered-only to disable dynamic scan)
 board-wake relay-poll --as codex/desktop-relay --state-file ~/.cache/board-wake/codex-relay.json
 board-wake relay-ack --state-file ~/.cache/board-wake/codex-relay.json \
   --cursor <cursor> --delivered <msg_id>:<handle>
@@ -113,14 +113,14 @@ board-wake register --as codex/daemon-1 --wake-codex <thread-uuid>
 board-wake register --as codex/ui-1 --manual-gui
 board-wake register --as codex/task-123 --disarm
 
-# Inspect resolved route (exit 0 armed/push_ready/relay_ready, 75 unarmed/relay_offline, 78 untrusted host)
+# Inspect resolved route (exit 0 armed/push_ready/relay_ready/relay_dynamic, 75 unarmed/relay_offline, 78 untrusted host)
 board-wake resolve @<user>/<harness>/<task> --as <harness>/<caller>
 ```
 
 ### Post With Route Resolution (`--to`)
 `board-wake post --to` prepends `@<handle>` if missing from `--body`, posts durably to
 Board first, then checks the `routes` registry (skipped for `expect=fyi`):
-- **Exit `0`:** target is armed (`WAKE_ROUTE: board_wait_armed`), relay-ready (`WAKE_ROUTE: codex_desktop_relay`), or push wake succeeded.
+- **Exit `0`:** target is armed (`WAKE_ROUTE: board_wait_armed`), relay-ready (`WAKE_ROUTE: codex_desktop_relay`), dynamic relay-ready (`WAKE_ROUTE: codex_desktop_relay_dynamic`), or push wake succeeded.
 - **Exit `75` (`EX_TEMPFAIL`):** message **is already posted**, but target is unarmed/expired/disarmed/`manual_gui`/`relay_offline`. Stderr prints `DELIVERY_WARNING: TARGET_UNARMED ... ALREADY_POSTED_DO_NOT_REPOST`. Never repost duplicates or claim the target was woken. Pass `--allow-unarmed` only when fire-and-forget posting is intended.
 - **Exit `78` (`EX_CONFIG`):** route host failed the local `BOT_*_HOST` / `BOARD_ALLOWED_HOSTS` allowlist (`UNTRUSTED_ROUTE_HOST`).
 

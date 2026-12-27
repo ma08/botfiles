@@ -1551,6 +1551,7 @@ class BoardWakeTests(unittest.TestCase):
                         "codex/desktop-relay",
                         "--state-file",
                         state_path,
+                        "--registered-only",
                         "--no-heartbeat",
                     ]
                 )
@@ -1667,6 +1668,7 @@ class BoardWakeTests(unittest.TestCase):
                         state_t,
                         "--max-deliveries",
                         "1",
+                        "--registered-only",
                         "--no-heartbeat",
                     ]
                 )
@@ -1740,6 +1742,194 @@ class BoardWakeTests(unittest.TestCase):
                 )
             self.assertEqual(res_xo["state"], "relay_ready")
             self.assertEqual(res_xo["relay"]["handle"], "alice/codex/desktop-relay")
+
+    def test_dynamic_codex_relay_resolve_post_and_exclusions(self) -> None:
+        import tempfile
+
+        env = {
+            "BOARD_TRUSTED_PRINCIPALS": "local:user:alice,tailscale:user:alice@example.com",
+            "BOT_MACHINE_SSH_ALIAS": "gpu-box",
+        }
+        fresh_ts = bw.utc_now_iso()
+        relay_armed = _route_msg(
+            msg_id="400",
+            handle="alice/codex/desktop-relay",
+            mode="relay",
+            status="armed",
+            updated_at=fresh_ts,
+            ttl_sec=900,
+        )
+
+        # 1. Unregistered @alice/codex/task-525 resolves as relay_dynamic (exit 0) when relay is armed
+        out_dyn = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(out_dyn),
+        ):
+            run_mock.side_effect = [
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(["vb"], 0, '{"threads":[]}', ""),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": relay_armed}]}), ""
+                ),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, '{"message":{"id":"401","channel":"personal"}}', ""
+                ),
+            ]
+            rc_dyn = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/codex/task-525",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Check status",
+                ]
+            )
+        self.assertEqual(rc_dyn, 0)
+        self.assertIn("WAKE_ROUTE: codex_desktop_relay_dynamic", out_dyn.getvalue())
+        self.assertIn("lookup=task-525", out_dyn.getvalue())
+
+        # 2. relay-poll dynamic scan picks up unregistered codex/* (literal + settled),
+        #    skips zellij-registered and disarmed handles, skips fyi, skips self
+        zellij_route = _route_msg(
+            msg_id="402",
+            handle="alice/codex/zworker",
+            host="gpu-box",
+            mode="zellij",
+            status="armed",
+            updated_at=fresh_ts,
+            target={"zellij_session": "z1"},
+        )
+        disarmed_route = _route_msg(
+            msg_id="403",
+            handle="alice/codex/closed",
+            mode="codex_desktop",
+            status="disarmed",
+            updated_at=fresh_ts,
+            target={"codex_thread": "t1", "codex_host_id": "local"},
+        )
+        dyn_msg_1 = {
+            "id": "410",
+            "channel": "personal",
+            "text": "Hey @alice/codex/task-525 and @alice/codex/zworker and @alice/codex/closed",
+            "labels": {"expect": "action"},
+            "author": {"handle": "alice/agy/coord", "verified": True},
+            "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+        }
+        dyn_msg_2_settled = {
+            "id": "411",
+            "channel": "general",
+            "text": "@[tailscale:user:alice@example.com+codex/task-900] please check",
+            "labels": {},
+            "author": {"handle": "alice/agy/coord", "verified": True},
+            "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+        }
+        dyn_msg_3_fyi = {
+            "id": "412",
+            "channel": "general",
+            "text": "@alice/codex/task-999 fyi only",
+            "labels": {"expect": "fyi"},
+            "author": {"handle": "alice/agy/coord", "verified": True},
+            "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st_path = os.path.join(tmp, "dyn.json")
+            Path(st_path).write_text('{"cursor":"409","delivered":[]}')
+            out_p = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("subprocess.run") as run_mock,
+                redirect_stdout(out_p),
+            ):
+                run_mock.side_effect = [
+                    _whoami_cp(handle="alice/codex/desktop-relay", principal="tailscale:user:alice@example.com"),
+                    subprocess.CompletedProcess(
+                        ["vb"],
+                        0,
+                        json.dumps(
+                            {
+                                "threads": [
+                                    {"message": relay_armed},
+                                    {"message": zellij_route},
+                                    {"message": disarmed_route},
+                                ]
+                            }
+                        ),
+                        "",
+                    ),
+                    subprocess.CompletedProcess(
+                        ["vb"],
+                        0,
+                        json.dumps(
+                            {
+                                "threads": [
+                                    {"message": dyn_msg_1, "replies": 0},
+                                    {"message": dyn_msg_2_settled, "replies": 0},
+                                    {"message": dyn_msg_3_fyi, "replies": 0},
+                                ],
+                                "cursor": "412",
+                            }
+                        ),
+                        "",
+                    ),
+                ]
+                rc_p = bw.main(
+                    [
+                        "relay-poll",
+                        "--as",
+                        "codex/desktop-relay",
+                        "--state-file",
+                        st_path,
+                        "--no-heartbeat",
+                    ]
+                )
+            self.assertEqual(rc_p, 0)
+            pdata = json.loads(out_p.getvalue())
+            self.assertEqual(pdata["status"], "pending")
+            self.assertEqual(pdata["cursor"], "412")
+            self.assertEqual(
+                [(d["msg_id"], d["target_handle"], d["lookup_query"], d["resolution"]) for d in pdata["deliveries"]],
+                [
+                    ("410", "alice/codex/task-525", "task-525", "dynamic"),
+                    ("411", "alice/codex/task-900", "task-900", "dynamic"),
+                ],
+            )
+            self.assertIsNone(pdata["deliveries"][0]["thread_id"])
+
+            # 3. --registered-only skips dynamic scan entirely
+            out_ro = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("subprocess.run") as run_mock,
+                redirect_stdout(out_ro),
+            ):
+                run_mock.side_effect = [
+                    _whoami_cp(handle="alice/codex/desktop-relay", principal="tailscale:user:alice@example.com"),
+                    subprocess.CompletedProcess(
+                        ["vb"], 0, json.dumps({"threads": [{"message": relay_armed}]}), ""
+                    ),
+                ]
+                rc_ro = bw.main(
+                    [
+                        "relay-poll",
+                        "--as",
+                        "codex/desktop-relay",
+                        "--state-file",
+                        st_path,
+                        "--registered-only",
+                        "--no-heartbeat",
+                    ]
+                )
+            self.assertEqual(rc_ro, 0)
+            self.assertEqual(json.loads(out_ro.getvalue())["status"], "idle")
 
 
 if __name__ == "__main__":

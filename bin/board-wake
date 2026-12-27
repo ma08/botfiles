@@ -197,6 +197,17 @@ def validate_codex_host_id(value: str) -> str:
     return value
 
 
+def _is_dynamic_codex_handle(norm_handle: str, relay_handle: str) -> tuple[bool, str]:
+    parts = norm_handle.split("/")
+    if (
+        len(parts) >= 3
+        and parts[1].lower() == "codex"
+        and norm_handle.lower() != relay_handle.lower()
+    ):
+        return True, "/".join(parts[2:])
+    return False, ""
+
+
 def default_relay_handle(caller_handle: str, env: dict[str, str] | None = None) -> str:
     source = os.environ if env is None else env
     override = source.get("BOARD_CODEX_RELAY_HANDLE", "").strip()
@@ -906,6 +917,33 @@ def resolve_route(
         candidates.append((effective_epoch, rev, validated, msg))
 
     if not candidates:
+        if check_relay:
+            relay_h = default_relay_handle(norm_handle, vb_env)
+            is_dyn, slug = _is_dynamic_codex_handle(norm_handle, relay_h)
+            if is_dyn:
+                relay_res = resolve_route(
+                    relay_h,
+                    profile,
+                    url_args,
+                    vb_env,
+                    whoami=who,
+                    now_ts=now,
+                    check_relay=False,
+                )
+                relay_route = relay_res.get("route") or {}
+                if relay_route.get("mode") == "relay" and relay_res.get("state") == "armed":
+                    return {
+                        "handle": norm_handle,
+                        "state": "relay_dynamic",
+                        "route": None,
+                        "age_sec": None,
+                        "lookup_query": slug,
+                        "relay": {
+                            "handle": relay_h,
+                            "age_sec": relay_res.get("age_sec"),
+                            "host": relay_route.get("host"),
+                        },
+                    }
         return {"handle": norm_handle, "state": "no_route", "route": None, "age_sec": None}
 
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -1412,6 +1450,16 @@ def cmd_post(args: argparse.Namespace) -> int:
             )
             continue
 
+        if state == "relay_dynamic":
+            relay = resolved.get("relay") or {}
+            slug = resolved.get("lookup_query") or target_handle.split("/", 2)[2]
+            print(
+                f"WAKE_ROUTE: codex_desktop_relay_dynamic handle={target_handle} "
+                f"relay={relay.get('handle', '-')} relay_age={relay.get('age_sec', '-')}s "
+                f"lookup={slug}"
+            )
+            continue
+
         if state == "relay_ready":
             relay = resolved.get("relay") or {}
             tgt = route.get("target") or {}
@@ -1588,7 +1636,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         print(json.dumps(resolved))
     else:
         host_s = route["host"] if route and route.get("host") else "-"
-        mode_s = route["mode"] if route else "-"
+        mode_s = (
+            "codex_dynamic"
+            if resolved["state"] == "relay_dynamic"
+            else (route["mode"] if route else "-")
+        )
         age_s = f"{resolved['age_sec']}s" if resolved["age_sec"] is not None else "-"
         print(
             f"handle={resolved['handle']} state={resolved['state']} "
@@ -1597,7 +1649,7 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
     if not host_allowed:
         return EXIT_UNTRUSTED_HOST
-    if resolved["state"] in ("armed", "push_ready", "relay_ready"):
+    if resolved["state"] in ("armed", "push_ready", "relay_ready", "relay_dynamic"):
         return 0
     return EXIT_UNARMED
 
@@ -1689,14 +1741,67 @@ def _message_mentions_route(
     return False
 
 
-def _list_active_codex_desktop_routes(
+def _extract_dynamic_codex_mentions(
+    msg: dict[str, Any],
+    *,
+    owner_prefix: str,
+    trusted_principals: set[str],
+    excluded_handles: set[str],
+) -> list[tuple[str, str]]:
+    text = str(msg.get("text") or "")
+    if not text:
+        return []
+    prose = CODE_FENCE_RE.sub(lambda m: " " * len(m.group(0)), text)
+    prose = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), prose)
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    lit_pat = re.compile(
+        rf"(?<![A-Za-z0-9_@.-])@{re.escape(owner_prefix)}/codex/([A-Za-z0-9][A-Za-z0-9_/-]*)"
+        r"(?!:\S|[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9]))",
+        re.I,
+    )
+    for m in lit_pat.finditer(prose):
+        raw_slug = m.group(1).strip("/")
+        try:
+            norm = normalize_handle(f"{owner_prefix}/codex/{raw_slug}")
+        except ValueError:
+            continue
+        key = norm.lower()
+        if key in excluded_handles or key in seen:
+            continue
+        seen.add(key)
+        found.append((norm, norm.split("/", 2)[2]))
+
+    for m in SETTLED_MENTION_RE.finditer(prose):
+        principal = m.group(1).strip()
+        prof = m.group(2).strip()
+        if principal not in trusted_principals:
+            continue
+        if not prof.lower().startswith("codex/"):
+            continue
+        raw_slug = prof[len("codex/") :].strip("/")
+        try:
+            norm = normalize_handle(f"{owner_prefix}/codex/{raw_slug}")
+        except ValueError:
+            continue
+        key = norm.lower()
+        if key in excluded_handles or key in seen:
+            continue
+        seen.add(key)
+        found.append((norm, norm.split("/", 2)[2]))
+
+    return found
+
+
+def _load_all_trusted_routes(
     profile: str,
     url_args: list[str],
     vb_env: dict[str, str],
     *,
     trusted_principals: set[str],
     now_ts: float,
-) -> list[dict[str, Any]]:
+) -> dict[str, tuple[str, dict[str, Any]]]:
     cmd = [
         "vb",
         "read",
@@ -1717,7 +1822,7 @@ def _list_active_codex_desktop_routes(
     if proc.returncode != 0:
         info = parse_vb_error(proc.stdout, proc.stderr)
         if str(info.get("reason") or "").lower() == "channel_not_found":
-            return []
+            return {}
         raise RuntimeError(
             f"ROUTES_READ_FAILED ({classify_vb_error(info, returncode=proc.returncode)}): "
             f"{info['message'] or 'vb read routes failed'}"
@@ -1755,16 +1860,23 @@ def _list_active_codex_desktop_routes(
         if prev is None or (effective_epoch, rev) > (prev[0], prev[1]):
             by_handle[key] = (effective_epoch, rev, validated)
 
-    active: list[dict[str, Any]] = []
-    for effective_epoch, _rev, route in by_handle.values():
+    resolved: dict[str, tuple[str, dict[str, Any]]] = {}
+    for key, (effective_epoch, _rev, route) in by_handle.items():
         age_sec = max(0, int(now_ts - effective_epoch))
-        if (
-            route["mode"] == "codex_desktop"
-            and route["status"] == "armed"
-            and age_sec <= route["ttl_sec"]
-        ):
-            active.append(route)
-    return active
+        if route["mode"] == "manual_gui":
+            state = "manual_gui"
+        elif route["status"] != "armed":
+            state = "disarmed"
+        elif age_sec > route["ttl_sec"]:
+            state = "waiter_expired" if route["mode"] == "board_wait" else "route_expired"
+        elif route["mode"] in ("board_wait", "relay"):
+            state = "armed"
+        elif route["mode"] == "codex_desktop":
+            state = "relay_ready"
+        else:
+            state = "push_ready"
+        resolved[key] = (state, route)
+    return resolved
 
 
 def cmd_relay_poll(args: argparse.Namespace) -> int:
@@ -1836,7 +1948,7 @@ def cmd_relay_poll(args: argparse.Namespace) -> int:
     now_ts = time.time()
 
     try:
-        routes = _list_active_codex_desktop_routes(
+        trusted_routes = _load_all_trusted_routes(
             args.profile,
             url_args,
             vb_env,
@@ -1846,6 +1958,18 @@ def cmd_relay_poll(args: argparse.Namespace) -> int:
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         return 1
+
+    routes = [
+        r
+        for st, r in trusted_routes.values()
+        if r["mode"] == "codex_desktop" and st == "relay_ready"
+    ]
+    pinned_keys = {r["handle"].lower() for r in routes}
+    excluded_dynamic = {relay_handle.lower()} | {
+        k
+        for k, (st, r) in trusted_routes.items()
+        if r["mode"] != "codex_desktop" or r["status"] != "armed" or st in ("disarmed", "manual_gui")
+    } | pinned_keys
 
     all_deliveries: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
@@ -2006,9 +2130,11 @@ def cmd_relay_poll(args: argparse.Namespace) -> int:
                     continue
                 all_deliveries.append(
                     {
+                        "resolution": "pinned",
                         "msg_id": msg_id,
                         "channel": ch,
                         "target_handle": target_handle,
+                        "lookup_query": target_handle.split("/", 2)[2],
                         "thread_id": target_info.get("codex_thread"),
                         "host_id": target_info.get("codex_host_id") or "local",
                         "expect": expect_val,
@@ -2017,6 +2143,159 @@ def cmd_relay_poll(args: argparse.Namespace) -> int:
                         "dedupe_key": dedupe_key,
                     }
                 )
+
+    # Zero-registration dynamic catch-all for @<owner>/codex/<slug> mentions across all channels.
+    if not args.registered_only:
+        owner_prefix = relay_handle.split("/", 1)[0]
+        dyn_cmd = ["vb", "read", "--as", args.profile, *url_args, "-n", "50", "--json"]
+        if state_cursor:
+            dyn_cmd.append(f"--after={state_cursor}")
+        dyn_proc = subprocess.run(
+            dyn_cmd, capture_output=True, text=True, env=vb_env, timeout=REGISTRY_TIMEOUT_SECONDS
+        )
+        if dyn_proc.returncode != 0:
+            hold_cursor = True
+            info = parse_vb_error(dyn_proc.stdout, dyn_proc.stderr)
+            print(
+                f"RELAY_READ_WARN: dynamic {info['message'] or dyn_proc.returncode}",
+                file=sys.stderr,
+            )
+        else:
+            try:
+                dyn_data = json.loads(dyn_proc.stdout)
+            except json.JSONDecodeError:
+                hold_cursor = True
+                dyn_data = None
+            if isinstance(dyn_data, dict):
+                dyn_cursor = str(dyn_data.get("cursor") or "")
+                dyn_threads = dyn_data.get("threads") if isinstance(dyn_data.get("threads"), list) else []
+                if len(dyn_threads) >= 50:
+                    hold_cursor = True
+                if dyn_cursor:
+                    route_cursors.append(dyn_cursor)
+                for item in dyn_threads:
+                    if not isinstance(item, dict) or not isinstance(item.get("message"), dict):
+                        continue
+                    root = item["message"]
+                    replies_count = int(item.get("replies") or 0)
+                    candidates = [root]
+                    if replies_count > 0 and root.get("id"):
+                        t_cmd = [
+                            "vb",
+                            "read",
+                            "--as",
+                            args.profile,
+                            *url_args,
+                            "--json",
+                            "--",
+                            str(root["id"]),
+                        ]
+                        t_proc = subprocess.run(
+                            t_cmd,
+                            capture_output=True,
+                            text=True,
+                            env=vb_env,
+                            timeout=REGISTRY_TIMEOUT_SECONDS,
+                        )
+                        if t_proc.returncode != 0:
+                            hold_cursor = True
+                            continue
+                        try:
+                            t_data = json.loads(t_proc.stdout)
+                        except json.JSONDecodeError:
+                            hold_cursor = True
+                            continue
+                        if isinstance(t_data, dict):
+                            candidates = []
+                            if isinstance(t_data.get("message"), dict):
+                                candidates.append(t_data["message"])
+                            for rep in t_data.get("replies") or []:
+                                if isinstance(rep, dict):
+                                    candidates.append(rep)
+                    for msg in candidates:
+                        if msg.get("deleted") or msg.get("channel") == ROUTES_CHANNEL:
+                            continue
+                        msg_id = str(msg.get("id") or "")
+                        if not msg_id or not MSG_TARGET_RE.fullmatch(msg_id):
+                            continue
+                        if state_cursor and msg_id.isdigit() and state_cursor.isdigit():
+                            if int(msg_id) <= int(state_cursor):
+                                continue
+                        elif state_hosted is not None:
+                            created_epoch = parse_iso_utc(str(msg.get("createdAt") or ""))
+                            if created_epoch is not None and int(created_epoch * 1000) <= state_hosted[0]:
+                                continue
+                        labels = msg.get("labels") if isinstance(msg.get("labels"), dict) else {}
+                        raw_expect = str(labels.get("expect") or "").strip().lower()
+                        if raw_expect == "fyi":
+                            continue
+                        dyn_targets = _extract_dynamic_codex_mentions(
+                            msg,
+                            owner_prefix=owner_prefix,
+                            trusted_principals=trusted_principals,
+                            excluded_handles=excluded_dynamic,
+                        )
+                        if not dyn_targets:
+                            continue
+                        author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
+                        by = msg.get("by") if isinstance(msg.get("by"), dict) else {}
+                        author_handle = str(author.get("handle") or "")
+                        author_verified = author.get("verified") is True
+                        by_principal = by.get("principal")
+                        ch = str(msg.get("channel") or "general")
+                        expect_val = (
+                            raw_expect
+                            if raw_expect in VALID_EXPECT
+                            else ("human" if not raw_expect else "unknown")
+                        )
+                        ref_val = str(labels.get("ref")) if labels.get("ref") else None
+                        raw_from_prof = str(by.get("profile") or author.get("name") or "human")
+                        try:
+                            safe_from_prof = validate_profile(raw_from_prof)
+                        except ValueError:
+                            safe_from_prof = "human"
+                        for target_handle, slug in dyn_targets:
+                            target_profile = f"codex/{slug}"
+                            if (
+                                author_verified
+                                and by_principal in trusted_principals
+                                and author_handle.lower() == target_handle.lower()
+                            ):
+                                continue
+                            if (
+                                by_principal in trusted_principals
+                                and str(by.get("profile") or "").lower() == target_profile.lower()
+                            ):
+                                continue
+                            dedupe_key = f"{msg_id}:{target_handle.lower()}"
+                            if dedupe_key in delivered_set or dedupe_key in seen_keys:
+                                continue
+                            seen_keys.add(dedupe_key)
+                            try:
+                                pointer = build_pointer(
+                                    channel=ch,
+                                    msg_id=msg_id,
+                                    expect=expect_val,
+                                    profile=safe_from_prof,
+                                    ref=ref_val,
+                                )
+                            except ValueError:
+                                continue
+                            all_deliveries.append(
+                                {
+                                    "resolution": "dynamic",
+                                    "msg_id": msg_id,
+                                    "channel": ch,
+                                    "target_handle": target_handle,
+                                    "lookup_query": slug,
+                                    "thread_id": None,
+                                    "host_id": None,
+                                    "expect": expect_val,
+                                    "from_handle": sanitize_token(author_handle or safe_from_prof, 128),
+                                    "pointer": pointer,
+                                    "dedupe_key": dedupe_key,
+                                }
+                            )
 
     all_deliveries.sort(
         key=lambda d: (0, int(d["msg_id"])) if d["msg_id"].isdigit() else (1, d["msg_id"])
@@ -2696,6 +2975,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rp.add_argument("--state-file", required=True, help="Path to local JSON cursor/dedupe state file (0600).")
     p_rp.add_argument("--ttl", type=int, default=DEFAULT_RELAY_TTL, help="Relay heartbeat TTL in seconds (default: 900).")
     p_rp.add_argument("--max-deliveries", type=int, default=20, help="Max deliveries returned per poll (default: 20).")
+    p_rp.add_argument(
+        "--registered-only",
+        action="store_true",
+        help="Poll only explicitly registered codex_desktop routes (disable dynamic codex/* lookup).",
+    )
     p_rp.add_argument("--no-heartbeat", action="store_true", help="Skip updating relay heartbeat in routes.")
     p_rp.add_argument("--url", default=None, help="Board API URL override.")
     p_rp.set_defaults(func=cmd_relay_poll)
