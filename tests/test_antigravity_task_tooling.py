@@ -120,6 +120,35 @@ class AntigravityTaskStatusTests(unittest.TestCase):
             )
             self.assertEqual(codex_root, (proj / "codex" / "daily").resolve())
 
+    def test_cross_repo_claude_session_resolves_from_invoking_repo_not_status_repo(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            invoking_repo = Path(tmp) / "invoking-repo"
+            status_repo = Path(tmp) / "canonical-status-repo"
+            (invoking_repo / ".git").mkdir(parents=True)
+            (invoking_repo / "subdir").mkdir(parents=True)
+            (status_repo / ".git").mkdir(parents=True)
+
+            claude_dir = fake_home / ".claude"
+            claude_dir.mkdir(parents=True)
+            history_entries = [
+                {"project": str(status_repo.resolve()), "sessionId": "stale-status-repo-session"},
+                {"project": str(invoking_repo.resolve()), "sessionId": "active-invoking-session"},
+            ]
+            (claude_dir / "history.jsonl").write_text(
+                "\n".join(json.dumps(row) for row in history_entries) + "\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(Path, "home", return_value=fake_home):
+                resolved = task_status_common.resolve_agent_session_id(
+                    {"CLAUDECODE": "1"},
+                    project_root=str((invoking_repo / "subdir").resolve()),
+                )
+            self.assertEqual(resolved, "active-invoking-session")
+
     def test_resolve_antigravity_transcript_path_from_app_data_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp) / "ag-data"

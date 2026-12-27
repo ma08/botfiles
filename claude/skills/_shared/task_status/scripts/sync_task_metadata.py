@@ -154,9 +154,10 @@ def main() -> int:
     coding_agent = args.coding_agent or resolve_agent_name(env, default_agent=default_agent)
     project_root = infer_project_root_from_path(status_file)
     project_root_str = str(project_root) if project_root else TRACKER_KIND_NONE
+    invoking_root = infer_project_root_from_path(Path.cwd()) or Path.cwd().resolve()
     agent_session_id = args.agent_session_id or resolve_agent_session_id(
         env,
-        project_root=project_root_str if project_root else None,
+        project_root=str(invoking_root),
     )
     zellij_session = args.zellij_session or resolve_zellij_session(env)
     zellij_link = args.zellij_link or build_zellij_link(zellij_session, env)
@@ -165,7 +166,7 @@ def main() -> int:
     transcript_path = resolve_transcript_path(
         coding_agent,
         agent_session_id,
-        project_root=project_root_str if project_root else None,
+        project_root=str(invoking_root),
     )
 
     tracker_url = pick_value(

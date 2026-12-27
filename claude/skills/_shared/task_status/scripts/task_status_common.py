@@ -574,34 +574,38 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
     sub-second.
     """
     history_path = Path.home() / ".claude" / "history.jsonl"
-    if not history_path.is_file():
-        return "none"
+    cwd_resolved = Path(project_root).expanduser().resolve() if project_root else Path.cwd().resolve()
+    inferred_root = infer_project_root_from_path(cwd_resolved)
+    candidate_roots = [str(cwd_resolved)]
+    if inferred_root and str(inferred_root.resolve()) not in candidate_roots:
+        candidate_roots.insert(0, str(inferred_root.resolve()))
 
-    root = str(Path(project_root or os.getcwd()).expanduser().resolve())
-
-    try:
-        lines = history_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return "none"
-
-    for line in reversed(lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
+    if history_path.is_file():
         try:
-            entry = json.loads(stripped)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if entry.get("project") != root:
-            continue
-        session_id = (entry.get("sessionId") or "").strip()
-        if session_id:
-            return session_id
+            lines = history_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+
+        for line in reversed(lines):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                entry = json.loads(stripped)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if entry.get("project") not in candidate_roots:
+                continue
+            session_id = (entry.get("sessionId") or "").strip()
+            if session_id:
+                return session_id
 
     # Secondary fallback: newest per-session JSONL under ~/.claude/projects/<encoded>/.
-    encoded = _encode_claude_project_dir(root)
-    project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
-    if project_sessions_dir.is_dir():
+    for root in candidate_roots:
+        encoded = _encode_claude_project_dir(root)
+        project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
+        if not project_sessions_dir.is_dir():
+            continue
         try:
             candidates = sorted(
                 (
@@ -615,7 +619,7 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
             if candidates:
                 return candidates[0].stem
         except OSError:
-            pass
+            continue
 
     return "none"
 
@@ -2493,12 +2497,16 @@ def resolve_task_status_state_path(*, caller_path: Path | None = None) -> Path |
 def infer_project_root_from_path(path: Path) -> Path | None:
     resolved = path.expanduser().resolve()
     start = resolved if resolved.is_dir() else resolved.parent
-    for candidate in [start] + list(start.parents):
+    ancestors = [start] + list(start.parents)
+    for candidate in ancestors:
         if (
             (candidate / "AGENTS.md").is_file()
             or (candidate / "CLAUDE.md").is_file()
             or (candidate / ".botrc").is_file()
         ):
+            return candidate
+    for candidate in ancestors:
+        if (candidate / ".git").exists():
             return candidate
     return None
 
