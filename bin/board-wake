@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Native wake shim for self-hosted or hosted Vercel Board (`vb`).
+"""Native wake shim and route resolver for self-hosted or hosted Vercel Board (`vb`).
 
 Inputs:
   - BOARD_URL / BOARD_NAME / VERCEL_ORG_ID environment variables
     (defaults BOARD_URL to http://127.0.0.1:4100/api/board when none are set)
+  - BOARD_TRUSTED_PRINCIPALS comma-separated trusted principal IDs (local secret config)
+  - BOT_MACHINE_SSH_ALIAS / SYSTEM_NAME / BOT_CPU_HOST / BOT_GPU_HOST / BOT_MAC_HOST /
+    BOARD_ALLOWED_HOSTS environment variables for local detection and SSH host allowlisting
   - HERMES_BIN environment variable (default: hermes; evaluated on target host)
   - `vb` CLI on PATH
 
 Outputs:
-  - Posts/replies via `vb post` with expect/round/ref labels.
+  - Posts/replies via `vb post` with expect/round/ref labels and optional `--to` routing.
   - Enforces silence-by-default (`expect=fyi` never wakes) and max 2 automated rounds.
+  - Maintains an in-place Board `routes` registry (`board-wake.route.v1`) for armed
+    `board-wake wait --forever` waiters and push-wakeable CLI/Zellij targets.
   - Optionally triggers a local or SSH-proxied (`--host`) native wake primitive
     (Codex daemon queue, Claude Code background resume, Zellij TUI message,
     local Antigravity new conversation, or Hermes send).
@@ -20,15 +25,76 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
+from typing import Any
 
 DEFAULT_BOARD_URL = "http://127.0.0.1:4100/api/board"
 DEFAULT_HERMES_BIN = "hermes"
 REMOTE_HERMES_SENTINEL = "__REMOTE_HERMES_BIN__"
 VALID_EXPECT = ("action", "review", "blocker", "result", "fyi")
+
+ROUTE_SCHEMA = "board-wake.route.v1"
+ROUTES_CHANNEL = "routes"
+VALID_ROUTE_MODES = (
+    "board_wait",
+    "zellij",
+    "codex",
+    "claude",
+    "hermes",
+    "manual_gui",
+)
+PUSH_ROUTE_MODES = ("zellij", "codex", "claude", "hermes")
+VALID_ROUTE_STATUSES = ("armed", "disarmed")
+
+EXIT_UNARMED = 75  # EX_TEMPFAIL
+EXIT_UNTRUSTED_HOST = 78  # EX_CONFIG
+
+DEFAULT_WAIT_CHUNK = "15m"
+DEFAULT_BOUNDED_TIMEOUT = "30m"
+DEFAULT_BOARD_WAIT_TTL = 2700
+DEFAULT_PUSH_TTL = 86400
+
+FATAL_ERROR_STATUSES = frozenset({400, 401, 403, 404, 501})
+FATAL_USAGE_REASONS = frozenset(
+    {
+        "invalid_arguments",
+        "conflicting_options",
+        "missing_scope",
+        "missing_arguments",
+        "unknown_option",
+        "unknown_command",
+        "wrong_url",
+        "not_available",
+        "invalid_cursor",
+        "invalid_profile",
+    }
+)
+FATAL_AUTH_REASONS = frozenset(
+    {
+        "unauthorized",
+        "forbidden",
+        "reauthentication_required",
+        "invalid_token",
+        "not_found",
+        "login_required",
+        "token_unavailable",
+        "permission_denied",
+        "deployment_protected",
+        "wrong_project",
+        "board_not_found",
+        "board_not_granted",
+        "no_project",
+    }
+)
+FATAL_ERROR_REASONS = FATAL_USAGE_REASONS | FATAL_AUTH_REASONS
+TRANSIENT_ERROR_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 HOST_ALIAS_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 CHANNEL_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_-]*)*\Z")
@@ -36,10 +102,22 @@ MSG_TARGET_RE = re.compile(r"\A#?(?:\d+|(?:msg|thr)_[0-9a-f_-]+|key:[A-Za-z0-9._
 PROFILE_RE = re.compile(
     r"\A[A-Za-z][A-Za-z0-9-]*(?:/[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*\Z"
 )
+HANDLE_RE = re.compile(
+    r"\A[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?){1,8}\Z"
+)
+SESSION_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+HERMES_TO_RE = re.compile(r"\A[A-Za-z0-9_.-]+:[A-Za-z0-9_./:@#-]{1,200}\Z")
+DURATION_RE = re.compile(r"\A(\d+)([smhd]?)\Z")
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 MEDIA_DIRECTIVE_RE = re.compile(r"(?i)\bMEDIA:")
+CODE_FENCE_RE = re.compile(r"(```[\s\S]*?```|~~~[\s\S]*?~~~)")
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 MAX_POINTER_LEN = 400
+MAX_FUTURE_SKEW_SECONDS = 300
+POST_TIMEOUT_SECONDS = 30
 WAKE_TIMEOUT_SECONDS = 60
+REGISTRY_TIMEOUT_SECONDS = 8
+BACKOFF_SCHEDULE_SECONDS = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
 
 
 def validate_host_alias(host: str) -> str:
@@ -59,11 +137,20 @@ def validate_board_target(target: str) -> str:
 
 
 def validate_profile(profile: str) -> str:
-    if not PROFILE_RE.fullmatch(profile):
+    if len(profile) > 128 or not PROFILE_RE.fullmatch(profile):
         raise ValueError(
-            f"INVALID_PROFILE: {profile!r} must match {PROFILE_RE.pattern}"
+            f"INVALID_PROFILE: {profile!r} must be <=128 chars and match {PROFILE_RE.pattern}"
         )
     return profile
+
+
+def normalize_handle(raw: str) -> str:
+    cleaned = raw.strip().lstrip("@")
+    if len(cleaned) > 257 or not HANDLE_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"INVALID_HANDLE: {raw!r} must be a hierarchical handle like user/harness/task."
+        )
+    return cleaned
 
 
 def validate_option_value(name: str, value: str) -> str:
@@ -75,11 +162,110 @@ def validate_option_value(name: str, value: str) -> str:
     return value
 
 
+def validate_session_id(name: str, value: str) -> str:
+    validate_option_value(name, value)
+    if not SESSION_ID_RE.fullmatch(value):
+        raise ValueError(
+            f"INVALID_VALUE: {name} must match {SESSION_ID_RE.pattern}"
+        )
+    return value
+
+
+def validate_hermes_to(value: str) -> str:
+    validate_option_value("--wake-hermes", value)
+    if not HERMES_TO_RE.fullmatch(value):
+        raise ValueError(
+            f"INVALID_VALUE: --wake-hermes must match {HERMES_TO_RE.pattern}"
+        )
+    return value
+
+
+def parse_duration_seconds(value: str) -> int:
+    match = DURATION_RE.fullmatch(value.strip())
+    if not match:
+        raise ValueError(
+            f"INVALID_DURATION: {value!r} must be a positive duration like 30s, 15m, 1h, or 1d."
+        )
+    amount = int(match.group(1))
+    unit = match.group(2) or "s"
+    multiplier = {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    seconds = amount * multiplier
+    if seconds <= 0:
+        raise ValueError(f"INVALID_DURATION: {value!r} must be > 0.")
+    return seconds
+
+
 def sanitize_token(value: str, max_len: int = 120) -> str:
     no_ctrl = CONTROL_CHARS_RE.sub(" ", value)
     collapsed = " ".join(no_ctrl.split())
     neutralized = MEDIA_DIRECTIVE_RE.sub("MEDIA_REF:", collapsed)
     return neutralized[:max_len]
+
+
+def utc_now_iso(now_ts: float | None = None) -> str:
+    ts = time.time() if now_ts is None else now_ts
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso_utc(raw: str) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _parse_csv(raw: str | None) -> set[str]:
+    if not raw:
+        return set()
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def get_trusted_principals(
+    caller_principal: str | None, env: dict[str, str] | None = None
+) -> set[str]:
+    source = os.environ if env is None else env
+    trusted = _parse_csv(source.get("BOARD_TRUSTED_PRINCIPALS"))
+    if caller_principal and caller_principal.strip():
+        trusted.add(caller_principal.strip())
+    return trusted
+
+
+def get_local_hosts(env: dict[str, str] | None = None) -> set[str]:
+    source = os.environ if env is None else env
+    hosts: set[str] = set()
+    for key in ("BOT_MACHINE_SSH_ALIAS", "SYSTEM_NAME"):
+        val = source.get(key, "").strip()
+        if val:
+            hosts.add(val)
+    return hosts
+
+
+def get_preferred_local_host(env: dict[str, str] | None = None) -> str | None:
+    source = os.environ if env is None else env
+    for key in ("BOT_MACHINE_SSH_ALIAS", "SYSTEM_NAME"):
+        val = source.get(key, "").strip()
+        if val and HOST_ALIAS_RE.fullmatch(val):
+            return val
+    return None
+
+
+def get_allowed_hosts(env: dict[str, str] | None = None) -> set[str]:
+    source = os.environ if env is None else env
+    allowed = set(get_local_hosts(source))
+    for key in ("BOT_CPU_HOST", "BOT_GPU_HOST", "BOT_MAC_HOST"):
+        val = source.get(key, "").strip()
+        if val:
+            allowed.add(val)
+    allowed.update(_parse_csv(source.get("BOARD_ALLOWED_HOSTS")))
+    return allowed
 
 
 def resolve_vb_url_args_and_env(
@@ -109,7 +295,7 @@ def build_pointer(
 ) -> str:
     ch_raw = validate_board_target(channel)
     ch_read = ch_raw.lstrip("#") if MSG_TARGET_RE.fullmatch(ch_raw) else ch_raw
-    mid = sanitize_token(msg_id or "latest", 40)
+    mid = sanitize_token(msg_id or "latest", 64)
     exp = sanitize_token(expect, 20)
     prof = validate_profile(profile)
     ref_part = f" ref={sanitize_token(ref, 80)}" if ref else ""
@@ -133,6 +319,582 @@ def extract_msg_id(raw_json: str) -> str:
             if data.get(key):
                 return str(data[key])
     return ""
+
+
+def extract_post_metadata(raw_json: str, fallback_channel: str) -> tuple[str, str, str]:
+    """Return (msg_id, posted_channel, posted_re) from vb post --json output."""
+    ch_fb = fallback_channel.lstrip("#") if MSG_TARGET_RE.fullmatch(fallback_channel) else fallback_channel
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return "", ch_fb, ""
+    msg_id = extract_msg_id(raw_json)
+    posted_ch = ch_fb
+    posted_re = ""
+    if isinstance(data, dict):
+        msg = data.get("message") if isinstance(data.get("message"), dict) else data
+        if isinstance(msg.get("channel"), str) and msg["channel"].strip():
+            posted_ch = msg["channel"].strip()
+        if msg.get("re") not in (None, ""):
+            posted_re = str(msg["re"]).strip().lstrip("#")
+    return msg_id, posted_ch, posted_re
+
+
+def parse_vb_error(stdout: str, stderr: str) -> dict[str, Any]:
+    for stream in (stdout, stderr):
+        text = (stream or "").strip()
+        if not text:
+            continue
+        for candidate in (text, text.splitlines()[-1]):
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                data = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+                err_obj = data.get("error") if isinstance(data.get("error"), dict) else {}
+                return {
+                    "reason": str(parsed.get("reason") or err_obj.get("code") or ""),
+                    "status": err_obj.get("status"),
+                    "retry_after": err_obj.get("retryAfter"),
+                    "message": str(
+                        parsed.get("message") or err_obj.get("message") or text
+                    ),
+                }
+    return {
+        "reason": "",
+        "status": None,
+        "retry_after": None,
+        "message": (stderr or stdout or "").strip(),
+    }
+
+
+def classify_vb_error(info: dict[str, Any], *, returncode: int | None = None) -> str:
+    status = info.get("status")
+    reason = str(info.get("reason") or "").lower()
+    if reason == "timeout":
+        return "timeout"
+    if returncode == 2 or reason in FATAL_USAGE_REASONS:
+        return "fatal_usage"
+    if isinstance(status, int) and status in FATAL_ERROR_STATUSES:
+        return "fatal_usage" if status == 400 else "fatal_auth"
+    if reason in FATAL_AUTH_REASONS:
+        return "fatal_auth"
+    if reason == "network_error" or (
+        isinstance(status, int) and status in TRANSIENT_ERROR_STATUSES
+    ):
+        return "transient"
+    return "transient"
+
+
+def _sleep_interruptible(delay: float, stop_sig: list[int]) -> None:
+    deadline = time.monotonic() + delay
+    while not stop_sig and time.monotonic() < deadline:
+        time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+
+
+def vb_whoami(
+    profile: str,
+    url_args: list[str],
+    vb_env: dict[str, str],
+    *,
+    timeout: int = REGISTRY_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    cmd = ["vb", "whoami", "--as", profile, *url_args, "--json"]
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, env=vb_env, timeout=timeout
+    )
+    if proc.returncode != 0:
+        info = parse_vb_error(proc.stdout, proc.stderr)
+        raise RuntimeError(
+            f"WHOAMI_FAILED ({classify_vb_error(info, returncode=proc.returncode)}): "
+            f"{info['message'] or 'vb whoami failed'}"
+        )
+    data = json.loads(proc.stdout)
+    if not isinstance(data, dict) or not data.get("principal") or not data.get("handle"):
+        raise RuntimeError("WHOAMI_FAILED (fatal_auth): incomplete whoami JSON payload.")
+    return data
+
+
+def capture_head_cursor(
+    channel: str | None,
+    profile: str,
+    url_args: list[str],
+    vb_env: dict[str, str],
+    *,
+    timeout: int = REGISTRY_TIMEOUT_SECONDS,
+) -> str | None:
+    is_msg_target = bool(channel and MSG_TARGET_RE.fullmatch(channel))
+    cmd = ["vb", "read", "--as", profile, *url_args]
+    if not is_msg_target:
+        cmd.extend(["--mentions", "-n", "1"])
+    cmd.append("--json")
+    if channel:
+        cmd.extend(["--", channel])
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, env=vb_env, timeout=timeout
+    )
+    if proc.returncode != 0:
+        info = parse_vb_error(proc.stdout, proc.stderr)
+        if channel and not is_msg_target and str(info.get("reason") or "").lower() == "channel_not_found":
+            # Brand-new channel before its first post: grab board-wide head cursor instead.
+            return capture_head_cursor(None, profile, url_args, vb_env, timeout=timeout)
+        raise RuntimeError(
+            f"CURSOR_READ_FAILED ({classify_vb_error(info, returncode=proc.returncode)}): "
+            f"{info['message'] or 'vb read failed'}"
+        )
+    data = json.loads(proc.stdout)
+    cursor = data.get("cursor") if isinstance(data, dict) else None
+    return str(cursor) if cursor not in (None, "") else None
+
+
+def build_route_payload(
+    *,
+    handle: str,
+    profile: str,
+    host: str | None,
+    mode: str,
+    status: str,
+    ttl_sec: int,
+    channels: list[str] | None = None,
+    zellij_session: str | None = None,
+    zellij_tab: str | None = None,
+    replace_claude_suggestion: bool = False,
+    codex_thread: str | None = None,
+    claude_session: str | None = None,
+    hermes_to: str | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    norm_handle = normalize_handle(handle)
+    validate_profile(profile)
+    if mode not in VALID_ROUTE_MODES:
+        raise ValueError(f"INVALID_ROUTE_MODE: {mode!r}")
+    if status not in VALID_ROUTE_STATUSES:
+        raise ValueError(f"INVALID_ROUTE_STATUS: {status!r}")
+    if host is not None:
+        validate_host_alias(host)
+    if ttl_sec <= 0:
+        raise ValueError(f"INVALID_TTL: {ttl_sec} must be > 0.")
+
+    if zellij_session is not None:
+        validate_option_value("--wake-zellij", zellij_session)
+    if zellij_tab is not None:
+        validate_option_value("--wake-zellij-tab", zellij_tab)
+    if codex_thread is not None:
+        validate_session_id("--wake-codex", codex_thread)
+    if claude_session is not None:
+        validate_session_id("--wake-claude", claude_session)
+    if hermes_to is not None:
+        validate_hermes_to(hermes_to)
+
+    ch_list = list(channels) if channels else ["*"]
+    for ch in ch_list:
+        if ch != "*":
+            validate_board_target(ch)
+
+    return {
+        "schema": ROUTE_SCHEMA,
+        "handle": norm_handle,
+        "profile": profile,
+        "host": host,
+        "mode": mode,
+        "status": status,
+        "target": {
+            "channels": ch_list,
+            "zellij_session": zellij_session,
+            "zellij_tab": zellij_tab,
+            "replace_claude_suggestion": bool(replace_claude_suggestion),
+            "codex_thread": codex_thread,
+            "claude_session": claude_session,
+            "hermes_to": hermes_to,
+        },
+        "updated_at": utc_now_iso(now_ts),
+        "ttl_sec": int(ttl_sec),
+    }
+
+
+def validate_route_payload(
+    payload: Any, *, expected_handle: str
+) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("schema") != ROUTE_SCHEMA:
+        return None
+    raw_handle = payload.get("handle")
+    if not isinstance(raw_handle, str):
+        return None
+    try:
+        norm_handle = normalize_handle(raw_handle)
+    except ValueError:
+        return None
+    if norm_handle.lower() != expected_handle.lower():
+        return None
+
+    mode = payload.get("mode")
+    status = payload.get("status")
+    if mode not in VALID_ROUTE_MODES or status not in VALID_ROUTE_STATUSES:
+        return None
+
+    profile = payload.get("profile")
+    if not isinstance(profile, str):
+        return None
+    try:
+        validate_profile(profile)
+    except ValueError:
+        return None
+
+    host = payload.get("host")
+    if host is not None:
+        if not isinstance(host, str):
+            return None
+        try:
+            validate_host_alias(host)
+        except ValueError:
+            return None
+
+    ttl_sec = payload.get("ttl_sec")
+    if not isinstance(ttl_sec, int) or isinstance(ttl_sec, bool) or ttl_sec <= 0:
+        return None
+
+    updated_epoch = parse_iso_utc(payload.get("updated_at", ""))
+    if updated_epoch is None:
+        return None
+
+    target = payload.get("target")
+    if not isinstance(target, dict):
+        return None
+
+    channels = target.get("channels")
+    if channels is not None:
+        if not isinstance(channels, list) or not all(isinstance(c, str) for c in channels):
+            return None
+        for c in channels:
+            if c != "*":
+                try:
+                    validate_board_target(c)
+                except ValueError:
+                    return None
+
+    z_sess = target.get("zellij_session")
+    z_tab = target.get("zellij_tab")
+    rep_sugg = target.get("replace_claude_suggestion", False)
+    c_thread = target.get("codex_thread")
+    cl_sess = target.get("claude_session")
+    h_to = target.get("hermes_to")
+
+    if not isinstance(rep_sugg, bool):
+        return None
+
+    try:
+        if z_sess is not None:
+            if not isinstance(z_sess, str):
+                return None
+            validate_option_value("zellij_session", z_sess)
+        if z_tab is not None:
+            if not isinstance(z_tab, str):
+                return None
+            validate_option_value("zellij_tab", z_tab)
+        if c_thread is not None:
+            if not isinstance(c_thread, str):
+                return None
+            validate_session_id("codex_thread", c_thread)
+        if cl_sess is not None:
+            if not isinstance(cl_sess, str):
+                return None
+            validate_session_id("claude_session", cl_sess)
+        if h_to is not None:
+            if not isinstance(h_to, str):
+                return None
+            validate_hermes_to(h_to)
+    except ValueError:
+        return None
+
+    if mode == "zellij" and (not z_sess or not host):
+        return None
+    if mode == "codex" and (not c_thread or not host):
+        return None
+    if mode == "claude" and (not cl_sess or not host):
+        return None
+    if mode == "hermes" and (not h_to or not host):
+        return None
+
+    return {
+        "schema": ROUTE_SCHEMA,
+        "handle": norm_handle,
+        "profile": profile,
+        "host": host,
+        "mode": mode,
+        "status": status,
+        "target": {
+            "channels": channels if channels is not None else ["*"],
+            "zellij_session": z_sess,
+            "zellij_tab": z_tab,
+            "replace_claude_suggestion": rep_sugg,
+            "codex_thread": c_thread,
+            "claude_session": cl_sess,
+            "hermes_to": h_to,
+        },
+        "updated_at": payload["updated_at"],
+        "updated_epoch": updated_epoch,
+        "ttl_sec": ttl_sec,
+    }
+
+
+def _read_route_messages(
+    norm_handle: str,
+    profile: str,
+    url_args: list[str],
+    vb_env: dict[str, str],
+    *,
+    limit: int = 100,
+    timeout: int = REGISTRY_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    cmd = [
+        "vb",
+        "read",
+        "--as",
+        profile,
+        *url_args,
+        "--label",
+        "kind=route",
+        "--label",
+        f"route_handle={norm_handle.lower()}",
+        "-n",
+        str(limit),
+        "--json",
+        "--",
+        ROUTES_CHANNEL,
+    ]
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, env=vb_env, timeout=timeout
+    )
+    if proc.returncode != 0:
+        info = parse_vb_error(proc.stdout, proc.stderr)
+        if str(info.get("reason") or "").lower() == "channel_not_found":
+            return []
+        raise RuntimeError(
+            f"ROUTES_READ_FAILED ({classify_vb_error(info, returncode=proc.returncode)}): "
+            f"{info['message'] or 'vb read routes failed'}"
+        )
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"ROUTES_READ_FAILED (transient): invalid JSON ({exc})") from exc
+    threads = data.get("threads") if isinstance(data, dict) else None
+    if not isinstance(threads, list):
+        return []
+    messages: list[dict[str, Any]] = []
+    for item in threads:
+        if isinstance(item, dict) and isinstance(item.get("message"), dict):
+            msg = item["message"]
+            if not msg.get("deleted"):
+                messages.append(msg)
+    return messages
+
+
+def upsert_route(
+    *,
+    profile: str,
+    payload: dict[str, Any],
+    url_args: list[str],
+    vb_env: dict[str, str],
+    caller_principal: str | None = None,
+    timeout: int = REGISTRY_TIMEOUT_SECONDS,
+) -> tuple[bool, str]:
+    norm_handle = normalize_handle(payload["handle"])
+    principal = caller_principal
+    if not principal:
+        who = vb_whoami(profile, url_args, vb_env, timeout=timeout)
+        principal = str(who["principal"])
+
+    # Escape literal '@' as JSON unicode escape so valid Hermes addresses never trigger vb mentions.
+    serialized = json.dumps(payload, separators=(",", ":")).replace("@", "\\u0040")
+
+    for attempt in range(2):
+        try:
+            msgs = _read_route_messages(
+                norm_handle, profile, url_args, vb_env, limit=100, timeout=timeout
+            )
+        except Exception as exc:
+            return False, str(exc)
+        owned = [
+            m
+            for m in msgs
+            if isinstance(m.get("by"), dict)
+            and m["by"].get("principal") == principal
+            and (m.get("labels") or {}).get("route_handle", "").lower()
+            == norm_handle.lower()
+        ]
+        if owned:
+            owned.sort(
+                key=lambda m: int(m.get("revision") or m.get("version") or 0),
+                reverse=True,
+            )
+            target_msg = owned[0]
+            msg_id = str(target_msg["id"])
+            rev = target_msg.get("revision") or target_msg.get("version")
+            cmd = ["vb", "edit", "--as", profile, *url_args]
+            if rev is not None:
+                cmd.extend(["--if-revision", str(rev)])
+            cmd.extend(["--json", "--", msg_id, serialized])
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, env=vb_env, timeout=timeout
+            )
+            if proc.returncode == 0:
+                return True, f"edited:{msg_id}"
+            info = parse_vb_error(proc.stdout, proc.stderr)
+            if info.get("status") == 409 and attempt == 0:
+                continue
+            return False, info.get("message") or f"vb edit failed ({proc.returncode})"
+
+        cmd = [
+            "vb",
+            "post",
+            "--as",
+            profile,
+            *url_args,
+            "--no-sync",
+            "--label",
+            "expect=fyi",
+            "--label",
+            "kind=route",
+            "--label",
+            f"route_handle={norm_handle.lower()}",
+            "--json",
+            "--",
+            ROUTES_CHANNEL,
+            serialized,
+        ]
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, env=vb_env, timeout=timeout
+        )
+        if proc.returncode == 0:
+            return True, f"posted:{extract_msg_id(proc.stdout)}"
+        info = parse_vb_error(proc.stdout, proc.stderr)
+        return False, info.get("message") or f"vb post failed ({proc.returncode})"
+
+    return False, "route upsert exhausted retries"
+
+
+def best_effort_upsert_wait_route(
+    *,
+    profile: str,
+    handle: str,
+    channel: str | None,
+    status: str,
+    ttl_sec: int,
+    url_args: list[str],
+    vb_env: dict[str, str],
+    caller_principal: str,
+    timeout: int = 3,
+) -> None:
+    try:
+        payload = build_route_payload(
+            handle=handle,
+            profile=profile,
+            host=get_preferred_local_host(vb_env),
+            mode="board_wait",
+            status=status,
+            ttl_sec=ttl_sec,
+            channels=[channel or "*"],
+        )
+        upsert_route(
+            profile=profile,
+            payload=payload,
+            url_args=url_args,
+            vb_env=vb_env,
+            caller_principal=caller_principal,
+            timeout=timeout,
+        )
+    except Exception:
+        pass
+
+
+def resolve_route(
+    handle: str,
+    profile: str,
+    url_args: list[str],
+    vb_env: dict[str, str],
+    *,
+    whoami: dict[str, Any] | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    norm_handle = normalize_handle(handle)
+    who = (
+        whoami
+        if whoami is not None
+        else vb_whoami(profile, url_args, vb_env, timeout=REGISTRY_TIMEOUT_SECONDS)
+    )
+    trusted_principals = get_trusted_principals(str(who.get("principal", "")), vb_env)
+    msgs = _read_route_messages(norm_handle, profile, url_args, vb_env, limit=100)
+    now = time.time() if now_ts is None else now_ts
+
+    candidates: list[tuple[float, int, dict[str, Any], dict[str, Any]]] = []
+    for msg in msgs:
+        if msg.get("deleted"):
+            continue
+        author = msg.get("author")
+        by = msg.get("by")
+        if not isinstance(author, dict) or author.get("verified") is not True:
+            continue
+        author_handle = author.get("handle")
+        if not isinstance(author_handle, str):
+            continue
+        if author_handle.lower() != norm_handle.lower():
+            continue
+        if not isinstance(by, dict) or by.get("principal") not in trusted_principals:
+            continue
+        try:
+            raw_payload = json.loads(msg.get("text", ""))
+        except (TypeError, json.JSONDecodeError):
+            continue
+        validated = validate_route_payload(raw_payload, expected_handle=norm_handle)
+        if validated is None:
+            continue
+        server_epoch = parse_iso_utc(msg.get("editedAt") or msg.get("createdAt") or "")
+        effective_epoch = server_epoch if server_epoch is not None else validated["updated_epoch"]
+        if effective_epoch > now + MAX_FUTURE_SKEW_SECONDS:
+            continue
+        rev = int(msg.get("revision") or msg.get("version") or 0)
+        candidates.append((effective_epoch, rev, validated, msg))
+
+    if not candidates:
+        return {"handle": norm_handle, "state": "no_route", "route": None, "age_sec": None}
+
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    effective_epoch, rev, route, msg = candidates[0]
+    age_sec = max(0, int(now - effective_epoch))
+
+    if route["mode"] == "manual_gui":
+        state = "manual_gui"
+    elif route["status"] != "armed":
+        state = "disarmed"
+    elif age_sec > route["ttl_sec"]:
+        state = "waiter_expired" if route["mode"] == "board_wait" else "route_expired"
+    elif route["mode"] == "board_wait":
+        state = "armed"
+    else:
+        state = "push_ready"
+
+    return {
+        "handle": norm_handle,
+        "state": state,
+        "route": {
+            "schema": route["schema"],
+            "handle": route["handle"],
+            "profile": route["profile"],
+            "host": route["host"],
+            "mode": route["mode"],
+            "status": route["status"],
+            "target": route["target"],
+            "updated_at": route["updated_at"],
+            "ttl_sec": route["ttl_sec"],
+            "msg_id": str(msg.get("id", "")),
+            "revision": rev,
+            "principal": msg.get("by", {}).get("principal"),
+        },
+        "age_sec": age_sec,
+    }
 
 
 def build_wake_cmds(
@@ -171,6 +933,28 @@ def build_wake_cmds(
     return cmds
 
 
+def build_route_wake_cmd(
+    route: dict[str, Any], pointer: str, *, remote: bool
+) -> list[str]:
+    target = route["target"]
+    mode = route["mode"]
+    ns = argparse.Namespace(
+        wake_codex=target.get("codex_thread") if mode == "codex" else None,
+        wake_claude=target.get("claude_session") if mode == "claude" else None,
+        wake_zellij=target.get("zellij_session") if mode == "zellij" else None,
+        wake_zellij_tab=target.get("zellij_tab") if mode == "zellij" else None,
+        replace_claude_suggestion=bool(target.get("replace_claude_suggestion"))
+        if mode == "zellij"
+        else False,
+        wake_agy_new=False,
+        wake_hermes=target.get("hermes_to") if mode == "hermes" else None,
+    )
+    cmds = build_wake_cmds(ns, pointer, remote=remote)
+    if len(cmds) != 1:
+        raise ValueError(f"INVALID_ROUTE_MODE: cannot build wake command for mode={mode!r}")
+    return cmds[0]
+
+
 def wrap_ssh_cmd(host: str, cmd: list[str]) -> list[str]:
     safe_host = validate_host_alias(host)
     if cmd and cmd[0] == REMOTE_HERMES_SENTINEL:
@@ -197,50 +981,131 @@ def wrap_ssh_cmd(host: str, cmd: list[str]) -> list[str]:
     ]
 
 
-def _validate_post_args(args: argparse.Namespace) -> tuple[bool, str | None]:
+def ensure_mentions_in_body(body: str, handles: list[str]) -> str:
+    prose = CODE_FENCE_RE.sub(lambda m: " " * len(m.group(0)), body)
+    prose = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), prose)
+    missing: list[str] = []
+    for handle in handles:
+        pat = re.compile(
+            rf"(?<![A-Za-z0-9_@.-])@{re.escape(handle)}(?!:\S|[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9]))",
+            re.I,
+        )
+        if not pat.search(prose):
+            missing.append(f"@{handle}")
+    if not missing:
+        return body
+    return f"{' '.join(missing)} {body}"
+
+
+def evaluate_wait_event(
+    event: dict[str, Any],
+    *,
+    profile: str,
+    self_handle: str | None,
+    trusted_principals: set[str],
+    include_fyi: bool = False,
+    include_self: bool = False,
+    wake_on_edit: bool = False,
+) -> tuple[bool, str, str]:
+    """Return (should_wake, reason, next_cursor)."""
+    raw_cursor = event.get("cursor")
+    next_cursor = str(raw_cursor) if raw_cursor not in (None, "") else ""
+
+    ev_type = str(event.get("type") or "")
+    allowed_types = ("message.posted", "message.edited") if wake_on_edit else ("message.posted",)
+    if ev_type not in allowed_types:
+        return False, f"skip_event_type:{ev_type}", next_cursor
+
+    msg = event.get("message")
+    if not isinstance(msg, dict):
+        return False, "skip_no_message", next_cursor
+
+    if msg.get("channel") == ROUTES_CHANNEL:
+        return False, "skip_routes_channel", next_cursor
+
+    if not include_fyi:
+        labels = msg.get("labels") if isinstance(msg.get("labels"), dict) else {}
+        if labels.get("expect") == "fyi":
+            return False, "skip_expect_fyi", next_cursor
+
+    if not include_self:
+        author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
+        by = msg.get("by") if isinstance(msg.get("by"), dict) else {}
+        author_handle = str(author.get("handle") or "")
+        author_verified = author.get("verified") is True
+        by_principal = by.get("principal")
+        principal_trusted = (not trusted_principals) or (by_principal in trusted_principals)
+        if (
+            self_handle
+            and author_handle
+            and author_verified
+            and principal_trusted
+            and author_handle.lower() == self_handle.lower()
+        ):
+            return False, "skip_self_handle", next_cursor
+        if (
+            str(by.get("profile") or "").lower() == profile.lower()
+            and by_principal in trusted_principals
+        ):
+            return False, "skip_self_principal", next_cursor
+
+    return True, "match", next_cursor
+
+
+def _validate_post_args(args: argparse.Namespace) -> tuple[bool, str | None, list[str]]:
     if args.round is not None:
         if args.round < 1:
             print(f"INVALID_ROUND: round={args.round} must be >= 1.", file=sys.stderr)
-            return False, None
+            return False, None, []
         if args.round > 2 and not args.force:
             print(
                 f"MAX_ROUNDS_EXCEEDED: round={args.round} exceeds automated limit of 2 "
                 "(pass --force to override).",
                 file=sys.stderr,
             )
-            return False, None
+            return False, None, []
 
     if args.body.strip() == "-":
         print(
             "INVALID_BODY: bare '-' is rejected (vb treats it as stdin).",
             file=sys.stderr,
         )
-        return False, None
+        return False, None, []
 
     if args.wake_zellij_tab and not args.wake_zellij:
         print(
             "INVALID_FLAG_COMBO: --wake-zellij-tab requires --wake-zellij.",
             file=sys.stderr,
         )
-        return False, None
+        return False, None, []
 
+    norm_to: list[str] = []
     try:
         validate_board_target(args.channel)
         validate_profile(args.profile)
         for flag_name, val in (
-            ("--wake-codex", args.wake_codex),
-            ("--wake-claude", args.wake_claude),
             ("--wake-zellij", args.wake_zellij),
             ("--wake-zellij-tab", args.wake_zellij_tab),
-            ("--wake-hermes", args.wake_hermes),
         ):
             if val is not None:
                 validate_option_value(flag_name, val)
+        for flag_name, val in (
+            ("--wake-codex", args.wake_codex),
+            ("--wake-claude", args.wake_claude),
+        ):
+            if val is not None:
+                validate_session_id(flag_name, val)
+        if args.wake_hermes is not None:
+            validate_hermes_to(args.wake_hermes)
         if args.host is not None:
             validate_host_alias(args.host)
+        for target in args.to or []:
+            norm = normalize_handle(target)
+            if norm.lower() not in {t.lower() for t in norm_to}:
+                norm_to.append(norm)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
-        return False, None
+        return False, None, []
 
     has_wake_target = any(
         [
@@ -257,24 +1122,46 @@ def _validate_post_args(args: argparse.Namespace) -> tuple[bool, str | None]:
                 "HOST_WITHOUT_WAKE_TARGET: --host requires at least one --wake-* flag.",
                 file=sys.stderr,
             )
-            return False, None
+            return False, None, []
         if args.wake_agy_new:
             print(
                 "WAKE_AGY_REMOTE_UNSUPPORTED: --wake-agy-new requires local "
                 "ANTIGRAVITY_LS_ADDRESS/ANTIGRAVITY_CSRF_TOKEN and cannot be used "
-                "with --host (arm 'board-wake wait' inside the target session instead).",
+                "with --host (arm 'board-wake wait --forever' inside the target session instead).",
                 file=sys.stderr,
             )
-            return False, None
+            return False, None, []
 
     clean_ref = sanitize_token(args.ref, 200) if args.ref is not None else None
     if clean_ref == "":
         clean_ref = None
-    return True, clean_ref
+    return True, clean_ref, norm_to
+
+
+def _exec_wake_cmd(cmd: list[str], *, dry_run: bool, msg_id: str | None = None) -> int:
+    if dry_run:
+        print(f"DRY_RUN_WAKE_CMD: {shlex.join(cmd)}")
+        return 0
+    print(f"WAKE_EXEC: {shlex.join(cmd)}", flush=True)
+    repost_note = (
+        f' note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
+        'but wake failed."'
+        if msg_id
+        else ""
+    )
+    try:
+        res = subprocess.run(cmd, text=True, timeout=WAKE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        print(f"WAKE_TIMEOUT ({WAKE_TIMEOUT_SECONDS}s): {cmd[0]}{repost_note}", file=sys.stderr)
+        return 124
+    if res.returncode != 0:
+        print(f"WAKE_FAILED (exit {res.returncode}): {cmd[0]}{repost_note}", file=sys.stderr)
+        return res.returncode
+    return 0
 
 
 def cmd_post(args: argparse.Namespace) -> int:
-    ok, clean_ref = _validate_post_args(args)
+    ok, clean_ref, to_handles = _validate_post_args(args)
     if not ok:
         return 2
 
@@ -284,6 +1171,7 @@ def cmd_post(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
+    post_body = ensure_mentions_in_body(args.body, to_handles) if to_handles else args.body
     vb_cmd = [
         "vb",
         "post",
@@ -298,20 +1186,28 @@ def cmd_post(args: argparse.Namespace) -> int:
         vb_cmd.extend(["--label", f"round={args.round}"])
     if clean_ref is not None:
         vb_cmd.extend(["--label", f"ref={clean_ref}"])
-    vb_cmd.extend(["--", args.channel, args.body])
+    vb_cmd.extend(["--", args.channel, post_body])
 
     if args.dry_run:
         print(f"DRY_RUN_BOARD_CMD: {shlex.join(vb_cmd)}")
         msg_id = "<new-id>"
+        posted_channel = args.channel.lstrip("#") if MSG_TARGET_RE.fullmatch(args.channel) else args.channel
+        posted_re = ""
     else:
-        proc = subprocess.run(vb_cmd, capture_output=True, text=True, env=vb_env)
+        try:
+            proc = subprocess.run(
+                vb_cmd, capture_output=True, text=True, env=vb_env, timeout=POST_TIMEOUT_SECONDS
+            )
+        except subprocess.TimeoutExpired:
+            print(f"BOARD_POST_TIMEOUT ({POST_TIMEOUT_SECONDS}s)", file=sys.stderr)
+            return 124
         if proc.stderr:
             sys.stderr.write(proc.stderr)
         if proc.returncode != 0:
             if not proc.stderr and proc.stdout:
                 sys.stderr.write(proc.stdout)
             return proc.returncode
-        msg_id = extract_msg_id(proc.stdout)
+        msg_id, posted_channel, posted_re = extract_post_metadata(proc.stdout, args.channel)
         print(proc.stdout.strip())
 
     if args.expect == "fyi":
@@ -326,75 +1222,583 @@ def cmd_post(args: argparse.Namespace) -> int:
         ref=clean_ref,
     )
     raw_wake_cmds = build_wake_cmds(args, pointer, remote=bool(args.host))
-    if not raw_wake_cmds:
-        return 0
-
     final_cmds = (
         [wrap_ssh_cmd(args.host, c) for c in raw_wake_cmds]
         if args.host
         else raw_wake_cmds
     )
+    first_wake_rc = 0
     for cmd in final_cmds:
-        if args.dry_run:
-            print(f"DRY_RUN_WAKE_CMD: {shlex.join(cmd)}")
-        else:
-            print(f"WAKE_EXEC: {shlex.join(cmd)}", flush=True)
-            try:
-                res = subprocess.run(cmd, text=True, timeout=WAKE_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
+        rc = _exec_wake_cmd(cmd, dry_run=args.dry_run, msg_id=None if args.dry_run else msg_id)
+        if rc != 0 and first_wake_rc == 0:
+            first_wake_rc = rc
+
+    if not to_handles:
+        return first_wake_rc
+
+    if args.dry_run:
+        print(f"DRY_RUN_ROUTE_TARGETS: {','.join(to_handles)}")
+        return 0
+
+    try:
+        who = vb_whoami(args.profile, url_args, vb_env)
+    except Exception as exc:
+        print(
+            f"DELIVERY_WARNING: ROUTE_LOOKUP_FAILED msg_id={msg_id} error={exc} "
+            f'note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
+            'but targets could not be resolved."',
+            file=sys.stderr,
+        )
+        return first_wake_rc or (0 if args.allow_unarmed else EXIT_UNARMED)
+
+    self_handle = str(who.get("handle") or "")
+    local_hosts = get_local_hosts(vb_env)
+    allowed_hosts = get_allowed_hosts(vb_env)
+    had_unarmed = False
+    had_untrusted_host = False
+    match_channels = {
+        c for c in (posted_channel, posted_re, args.channel.lstrip("#")) if c
+    }
+
+    for target_handle in to_handles:
+        if self_handle and target_handle.lower() == self_handle.lower():
+            print(f"WAKE_SKIPPED: self handle={target_handle}")
+            continue
+        try:
+            resolved = resolve_route(
+                target_handle, args.profile, url_args, vb_env, whoami=who
+            )
+        except Exception as exc:
+            had_unarmed = True
+            print(
+                f"DELIVERY_WARNING: ROUTE_LOOKUP_FAILED handle={target_handle} "
+                f"msg_id={msg_id} error={exc} "
+                f'note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
+                'but target route could not be resolved."',
+                file=sys.stderr,
+            )
+            continue
+
+        state = resolved["state"]
+        route = resolved["route"]
+
+        if state == "armed":
+            watched = (route.get("target") or {}).get("channels") or ["*"]
+            if "*" not in watched and not (set(watched) & match_channels):
+                had_unarmed = True
                 print(
-                    f"WAKE_TIMEOUT ({WAKE_TIMEOUT_SECONDS}s): {cmd[0]}",
+                    f"DELIVERY_WARNING: TARGET_UNARMED handle={target_handle} "
+                    f"reason=channel_mismatch watched={','.join(watched)} "
+                    f"posted={posted_channel} msg_id={msg_id} "
+                    f'note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
+                    'but target waiter does not watch this channel."',
                     file=sys.stderr,
                 )
-                return 124
-            if res.returncode != 0:
+                continue
+            host_label = route["host"] or "unknown"
+            print(
+                f"WAKE_ROUTE: board_wait_armed handle={target_handle} "
+                f"host={host_label} age={resolved['age_sec']}s"
+            )
+            continue
+
+        if state == "push_ready":
+            route_host = str(route["host"])
+            is_local = route_host in local_hosts
+            if not is_local and route_host not in allowed_hosts:
+                had_untrusted_host = True
                 print(
-                    f"WAKE_FAILED (exit {res.returncode}): {cmd[0]}",
+                    f"UNTRUSTED_ROUTE_HOST: handle={target_handle} host={route_host!r} "
+                    f'msg_id={msg_id} note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} '
+                    'is saved on Board, but route host is not in allowed hosts."',
                     file=sys.stderr,
                 )
-                return res.returncode
+                continue
+            if args.no_auto_wake:
+                print(
+                    f"WAKE_ROUTE: push_available_no_auto_wake handle={target_handle} "
+                    f"mode={route['mode']} host={route_host}"
+                )
+                continue
+            raw_cmd = build_route_wake_cmd(route, pointer, remote=not is_local)
+            exec_cmd = raw_cmd if is_local else wrap_ssh_cmd(route_host, raw_cmd)
+            rc = _exec_wake_cmd(exec_cmd, dry_run=False, msg_id=msg_id)
+            if rc != 0 and first_wake_rc == 0:
+                first_wake_rc = rc
+            continue
+
+        had_unarmed = True
+        print(
+            f"DELIVERY_WARNING: TARGET_UNARMED handle={target_handle} "
+            f"reason={state} msg_id={msg_id} "
+            f'note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
+            'but target was NOT woken."',
+            file=sys.stderr,
+        )
+
+    if first_wake_rc:
+        return first_wake_rc
+    if had_untrusted_host:
+        return EXIT_UNTRUSTED_HOST
+    if had_unarmed and not args.allow_unarmed:
+        return EXIT_UNARMED
     return 0
 
 
-def cmd_wait(args: argparse.Namespace) -> int:
+def cmd_register(args: argparse.Namespace) -> int:
     try:
         validate_profile(args.profile)
-        if args.channel:
-            validate_board_target(args.channel)
+        if args.ttl <= 0:
+            raise ValueError(f"INVALID_TTL: {args.ttl} must be > 0.")
+        if args.wake_zellij_tab and not args.wake_zellij:
+            raise ValueError("INVALID_FLAG_COMBO: --wake-zellij-tab requires --wake-zellij.")
+        url_args, vb_env = resolve_vb_url_args_and_env(args.url)
+        host = args.host
+        if args.host is not None:
+            validate_host_alias(args.host)
+        elif not args.disarm and not args.manual_gui:
+            host = get_preferred_local_host(vb_env)
+            if not host:
+                raise ValueError(
+                    "MISSING_HOST: pass --host <ssh_alias> or set BOT_MACHINE_SSH_ALIAS."
+                )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if args.disarm:
+        mode = "board_wait"
+        status = "disarmed"
+    elif args.manual_gui:
+        mode = "manual_gui"
+        status = "armed"
+    elif args.wake_zellij:
+        mode = "zellij"
+        status = "armed"
+    elif args.wake_codex:
+        mode = "codex"
+        status = "armed"
+    elif args.wake_claude:
+        mode = "claude"
+        status = "armed"
+    elif args.wake_hermes:
+        mode = "hermes"
+        status = "armed"
+    else:
+        print("INVALID_FLAG_COMBO: select one registration mode.", file=sys.stderr)
+        return 2
+
+    try:
+        who = (
+            {"handle": f"dry-run/{args.profile}", "principal": "dry-run"}
+            if args.dry_run
+            else vb_whoami(args.profile, url_args, vb_env)
+        )
+        payload = build_route_payload(
+            handle=str(who["handle"]),
+            profile=args.profile,
+            host=host,
+            mode=mode,
+            status=status,
+            ttl_sec=args.ttl,
+            zellij_session=args.wake_zellij,
+            zellij_tab=args.wake_zellij_tab,
+            replace_claude_suggestion=args.replace_claude_suggestion,
+            codex_thread=args.wake_codex,
+            claude_session=args.wake_claude,
+            hermes_to=args.wake_hermes,
+        )
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if args.dry_run:
+        print(f"DRY_RUN_ROUTE_PAYLOAD: {json.dumps(payload, separators=(',', ':'))}")
+        return 0
+
+    ok, detail = upsert_route(
+        profile=args.profile,
+        payload=payload,
+        url_args=url_args,
+        vb_env=vb_env,
+        caller_principal=str(who["principal"]),
+    )
+    if not ok:
+        print(f"ROUTE_REGISTER_FAILED: {detail}", file=sys.stderr)
+        return 1
+    print(f"ROUTE_REGISTERED: {detail} handle={payload['handle']} mode={mode} status={status}")
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    try:
+        validate_profile(args.profile)
+        norm_handle = normalize_handle(args.handle)
         url_args, vb_env = resolve_vb_url_args_and_env(args.url)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
-    vb_cmd = [
-        "vb",
-        "wait",
-        "--as",
-        args.profile,
-        *url_args,
-        f"--timeout={args.timeout}",
-    ]
-    if args.mentions is not None:
-        if args.mentions in ("__SELF__", "me"):
-            vb_cmd.append("--mentions")
-        else:
-            handle = args.mentions if "@" in args.mentions else f"@{args.mentions}"
-            vb_cmd.append(f"--mentions={handle}")
-    if args.after:
-        vb_cmd.append(f"--after={args.after}")
-    if args.channel:
-        vb_cmd.extend(["--", args.channel])
-    return subprocess.run(vb_cmd, env=vb_env).returncode
+    try:
+        resolved = resolve_route(norm_handle, args.profile, url_args, vb_env)
+    except Exception as exc:
+        print(f"ROUTE_RESOLVE_FAILED: {exc}", file=sys.stderr)
+        return 1
+
+    state = resolved["state"]
+    route = resolved["route"]
+    host_allowed = True
+    if state == "push_ready" and route and route.get("host"):
+        allowed = get_allowed_hosts(vb_env)
+        if route["host"] not in allowed:
+            host_allowed = False
+            resolved["state"] = "untrusted_host"
+
+    if args.json:
+        print(json.dumps(resolved))
+    else:
+        host_s = route["host"] if route and route.get("host") else "-"
+        mode_s = route["mode"] if route else "-"
+        age_s = f"{resolved['age_sec']}s" if resolved["age_sec"] is not None else "-"
+        print(
+            f"handle={resolved['handle']} state={resolved['state']} "
+            f"mode={mode_s} host={host_s} age={age_s}"
+        )
+
+    if not host_allowed:
+        return EXIT_UNTRUSTED_HOST
+    if resolved["state"] in ("armed", "push_ready"):
+        return 0
+    return EXIT_UNARMED
+
+
+def _terminate_child(proc: subprocess.Popen[str] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    if args.forever and args.timeout is not None:
+        print(
+            "INVALID_FLAG_COMBO: use --chunk-timeout with --forever instead of --timeout.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        validate_profile(args.profile)
+        if args.channel:
+            validate_board_target(args.channel)
+        if args.ttl <= 0:
+            raise ValueError(f"INVALID_TTL: {args.ttl} must be > 0.")
+        chunk_timeout_str = args.chunk_timeout if args.forever else (args.timeout or DEFAULT_BOUNDED_TIMEOUT)
+        chunk_timeout_sec = parse_duration_seconds(chunk_timeout_str)
+        if args.forever and not args.no_register and args.ttl <= chunk_timeout_sec:
+            raise ValueError(
+                f"INVALID_TTL: --ttl ({args.ttl}s) must exceed --chunk-timeout ({chunk_timeout_sec}s) when using --forever."
+            )
+        url_args, vb_env = resolve_vb_url_args_and_env(args.url)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    use_self = args.mentions in ("__SELF__", "me")
+    explicit_mention_arg: str | None = None
+    if not use_self:
+        explicit_mention_arg = (
+            args.mentions if "@" in args.mentions else f"@{args.mentions}"
+        )
+
+    who: dict[str, Any] | None = None
+    self_handle: str | None = None
+    caller_principal: str | None = None
+    trusted_principals = get_trusted_principals(None, vb_env)
+    last_hb = 0.0
+    hb_interval = min(chunk_timeout_sec, max(1, args.ttl // 2))
+
+    stop_sig: list[int] = []
+    active_child: list[subprocess.Popen[str] | None] = [None]
+
+    def _on_signal(signum: int, _frame: Any) -> None:
+        stop_sig.append(signum)
+        proc = active_child[0]
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+
+    def _disarm() -> None:
+        if args.forever and not args.no_register and self_handle and caller_principal:
+            best_effort_upsert_wait_route(
+                profile=args.profile,
+                handle=self_handle,
+                channel=args.channel,
+                status="disarmed",
+                ttl_sec=args.ttl,
+                url_args=url_args,
+                vb_env=vb_env,
+                caller_principal=caller_principal,
+                timeout=2,
+            )
+
+    def _arm_heartbeat() -> None:
+        nonlocal last_hb
+        if args.forever and not args.no_register and self_handle and caller_principal:
+            best_effort_upsert_wait_route(
+                profile=args.profile,
+                handle=self_handle,
+                channel=args.channel,
+                status="armed",
+                ttl_sec=args.ttl,
+                url_args=url_args,
+                vb_env=vb_env,
+                caller_principal=caller_principal,
+                timeout=3,
+            )
+            last_hb = time.monotonic()
+
+    try:
+        # Resolve self identity once for cross-principal @handle matching and route registration.
+        if use_self or (args.forever and not args.no_register) or not args.include_self:
+            backoff_idx = 0
+            degraded = False
+            while not stop_sig:
+                try:
+                    who = vb_whoami(args.profile, url_args, vb_env)
+                    self_handle = str(who.get("handle") or "")
+                    caller_principal = str(who.get("principal") or "")
+                    trusted_principals = get_trusted_principals(caller_principal, vb_env)
+                    if degraded:
+                        print("WAIT_RECOVERED: vb whoami succeeded.", file=sys.stderr, flush=True)
+                    break
+                except Exception as exc:
+                    msg = str(exc)
+                    is_fatal = "(fatal_auth)" in msg or "(fatal_usage)" in msg
+                    if is_fatal or not args.forever:
+                        if use_self or (args.forever and not args.no_register):
+                            print(msg, file=sys.stderr)
+                            return 2 if "(fatal_usage)" in msg else 1
+                        break
+                    if not degraded:
+                        print(f"WAIT_DEGRADED: {msg}", file=sys.stderr, flush=True)
+                        degraded = True
+                    delay = BACKOFF_SCHEDULE_SECONDS[min(backoff_idx, len(BACKOFF_SCHEDULE_SECONDS) - 1)]
+                    backoff_idx += 1
+                    _sleep_interruptible(delay * (0.8 + 0.4 * random.random()), stop_sig)
+
+        if stop_sig:
+            return 128 + stop_sig[0]
+
+        cursor: str | None = args.after
+        if cursor is None and args.forever:
+            backoff_idx = 0
+            degraded = False
+            while not stop_sig:
+                try:
+                    cursor = capture_head_cursor(args.channel, args.profile, url_args, vb_env)
+                    if degraded:
+                        print("WAIT_RECOVERED: captured head cursor.", file=sys.stderr, flush=True)
+                    break
+                except Exception as exc:
+                    msg = str(exc)
+                    is_fatal = "(fatal_auth)" in msg or "(fatal_usage)" in msg
+                    if is_fatal:
+                        print(msg, file=sys.stderr)
+                        return 2 if "(fatal_usage)" in msg else 1
+                    if not degraded:
+                        print(f"WAIT_DEGRADED: {msg}", file=sys.stderr, flush=True)
+                        degraded = True
+                    delay = BACKOFF_SCHEDULE_SECONDS[min(backoff_idx, len(BACKOFF_SCHEDULE_SECONDS) - 1)]
+                    backoff_idx += 1
+                    _sleep_interruptible(delay * (0.8 + 0.4 * random.random()), stop_sig)
+
+        if stop_sig:
+            return 128 + stop_sig[0]
+
+        _arm_heartbeat()
+
+        deadline: float | None = None
+        if not args.forever:
+            deadline = time.monotonic() + chunk_timeout_sec
+
+        backoff_idx = 0
+        degraded = False
+
+        while not stop_sig:
+            if args.forever:
+                if time.monotonic() - last_hb >= hb_interval:
+                    _arm_heartbeat()
+                eff_timeout = chunk_timeout_str
+            else:
+                assert deadline is not None
+                remaining = int(deadline - time.monotonic())
+                if remaining <= 0:
+                    print("Nothing matched within timeout.", file=sys.stderr)
+                    return 1
+                eff_timeout = f"{remaining}s" if cursor != args.after else chunk_timeout_str
+
+            vb_cmd = [
+                "vb",
+                "wait",
+                "--as",
+                args.profile,
+                *url_args,
+                f"--timeout={eff_timeout}",
+                "--json",
+            ]
+            if use_self:
+                if self_handle:
+                    vb_cmd.append(f"--mentions=@{self_handle}")
+                else:
+                    vb_cmd.append("--mentions")
+            elif explicit_mention_arg is not None:
+                vb_cmd.append(f"--mentions={explicit_mention_arg}")
+            if cursor:
+                vb_cmd.append(f"--after={cursor}")
+            if args.channel:
+                vb_cmd.extend(["--", args.channel])
+
+            proc = subprocess.Popen(
+                vb_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=vb_env,
+            )
+            active_child[0] = proc
+            stdout, stderr = proc.communicate()
+            active_child[0] = None
+
+            if stop_sig:
+                _disarm()
+                return 128 + stop_sig[0]
+
+            if proc.returncode == 0:
+                if degraded:
+                    print("WAIT_RECOVERED: wait stream healthy.", file=sys.stderr, flush=True)
+                    degraded = False
+                    backoff_idx = 0
+                    _arm_heartbeat()
+
+                raw = (stdout or "").strip()
+                if not raw:
+                    if not args.forever:
+                        print("WAIT_EMPTY_EXIT: vb wait exited 0 without an event.", file=sys.stderr)
+                        return 1
+                    continue
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    if not args.forever:
+                        print("WAIT_INVALID_JSON: vb wait exited 0 without valid JSON.", file=sys.stderr)
+                        return 1
+                    continue
+
+                event = data.get("event") if isinstance(data, dict) and isinstance(data.get("event"), dict) else data
+                if not isinstance(event, dict):
+                    if not args.forever:
+                        print("WAIT_INVALID_EVENT: vb wait exited 0 without an event object.", file=sys.stderr)
+                        return 1
+                    continue
+
+                should_wake, _reason, next_cursor = evaluate_wait_event(
+                    event,
+                    profile=args.profile,
+                    self_handle=self_handle,
+                    trusted_principals=trusted_principals,
+                    include_fyi=args.include_fyi,
+                    include_self=args.include_self,
+                    wake_on_edit=args.wake_on_edit,
+                )
+                if next_cursor:
+                    cursor = next_cursor
+
+                if not should_wake:
+                    continue
+
+                _disarm()
+                print(json.dumps(data))
+                if not args.json and next_cursor:
+                    print(f"NEXT_WAIT_CURSOR: {next_cursor}")
+                return 0
+
+            info = parse_vb_error(stdout, stderr)
+            kind = classify_vb_error(info, returncode=proc.returncode)
+
+            if kind == "timeout":
+                if degraded:
+                    print("WAIT_RECOVERED: wait stream healthy.", file=sys.stderr, flush=True)
+                    degraded = False
+                backoff_idx = 0
+                if args.forever:
+                    _arm_heartbeat()
+                    continue
+                if stderr:
+                    sys.stderr.write(stderr)
+                elif stdout:
+                    sys.stderr.write(stdout)
+                return 1
+
+            if kind in ("fatal_usage", "fatal_auth"):
+                if stderr:
+                    sys.stderr.write(stderr)
+                elif info["message"]:
+                    print(info["message"], file=sys.stderr)
+                _disarm()
+                return 2 if kind == "fatal_usage" else 1
+
+            # Transient error
+            if not args.forever:
+                if stderr:
+                    sys.stderr.write(stderr)
+                elif info["message"]:
+                    print(info["message"], file=sys.stderr)
+                return proc.returncode or 1
+
+            if not degraded:
+                print(
+                    f"WAIT_DEGRADED: {info['message'] or 'transient wait error'}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                degraded = True
+            retry_after = info.get("retry_after")
+            if isinstance(retry_after, (int, float)) and retry_after > 0:
+                delay = min(float(retry_after), 60.0)
+            else:
+                delay = BACKOFF_SCHEDULE_SECONDS[min(backoff_idx, len(BACKOFF_SCHEDULE_SECONDS) - 1)]
+                delay *= 0.8 + 0.4 * random.random()
+            backoff_idx += 1
+            _sleep_interruptible(delay, stop_sig)
+
+        _disarm()
+        return 128 + stop_sig[0] if stop_sig else 0
+    finally:
+        _terminate_child(active_child[0])
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Native wake shim for Vercel Board (`vb`)."
+        description="Native wake shim and route resolver for Vercel Board (`vb`)."
     )
     sub = parser.add_subparsers(dest="subcmd", required=True)
 
     p_post = sub.add_parser(
-        "post", help="Post or reply on Board with optional local or SSH native wake."
+        "post", help="Post or reply on Board with optional --to routing or native wake."
     )
     p_post.add_argument(
         "--channel", required=True, help="Channel path or message ID to reply to."
@@ -409,6 +1813,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Silence-by-default wake policy.",
     )
     p_post.add_argument("--body", required=True, help="Message body.")
+    p_post.add_argument(
+        "--to",
+        action="append",
+        default=[],
+        help="Target handle (@user/harness/task) to mention and resolve via routes channel (repeatable).",
+    )
+    p_post.add_argument(
+        "--allow-unarmed",
+        action="store_true",
+        help="Exit 0 instead of 75 when a --to target is unarmed or unregistered.",
+    )
+    p_post.add_argument(
+        "--no-auto-wake",
+        action="store_true",
+        help="Resolve --to routes and warn if unarmed, but skip executing push wakes.",
+    )
     p_post.add_argument(
         "--round",
         type=int,
@@ -434,7 +1854,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_post.add_argument(
         "--wake-claude",
         default=None,
-        help="Wake Claude Code session ID via --bg --resume.",
+        help="Wake Claude Code session ID via --bg --resume (stopped sessions only).",
     )
     p_post.add_argument(
         "--wake-zellij",
@@ -469,11 +1889,58 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_post.set_defaults(func=cmd_post)
 
+    p_reg = sub.add_parser(
+        "register", help="Register or disarm this agent handle in the Board routes channel."
+    )
+    p_reg.add_argument("--as", dest="profile", required=True, help="Board agent profile.")
+    p_reg.add_argument(
+        "--host",
+        default=None,
+        help="Host SSH alias (defaults to $BOT_MACHINE_SSH_ALIAS or $SYSTEM_NAME).",
+    )
+    mode_grp = p_reg.add_mutually_exclusive_group(required=True)
+    mode_grp.add_argument("--wake-zellij", default=None, help="Zellij session name.")
+    mode_grp.add_argument("--wake-codex", default=None, help="Codex daemon thread ID.")
+    mode_grp.add_argument("--wake-claude", default=None, help="Stopped Claude session ID.")
+    mode_grp.add_argument("--wake-hermes", default=None, help="Hermes platform:target.")
+    mode_grp.add_argument(
+        "--manual-gui", action="store_true", help="Mark handle as manual Desktop GUI lane."
+    )
+    mode_grp.add_argument(
+        "--disarm", action="store_true", help="Mark handle disarmed/closed in routes."
+    )
+    p_reg.add_argument(
+        "--wake-zellij-tab", default=None, help="Optional Zellij tab name."
+    )
+    p_reg.add_argument(
+        "--replace-claude-suggestion",
+        action="store_true",
+        help="Set replace_claude_suggestion for Zellij route.",
+    )
+    p_reg.add_argument(
+        "--ttl", type=int, default=DEFAULT_PUSH_TTL, help="Route TTL in seconds (default: 86400)."
+    )
+    p_reg.add_argument("--dry-run", action="store_true", help="Print payload without posting.")
+    p_reg.add_argument("--url", default=None, help="Board API URL override.")
+    p_reg.set_defaults(func=cmd_register)
+
+    p_res = sub.add_parser(
+        "resolve", help="Resolve an @handle to its verified Board wake route."
+    )
+    p_res.add_argument("handle", help="Target handle (@user/harness/task).")
+    p_res.add_argument("--as", dest="profile", required=True, help="Caller Board profile.")
+    p_res.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_res.add_argument("--url", default=None, help="Board API URL override.")
+    p_res.set_defaults(func=cmd_resolve)
+
     p_wait = sub.add_parser(
-        "wait", help="Zero-token blocking wait for mentions on Board."
+        "wait", help="Zero-token blocking wait for actionable mentions on Board."
     )
     p_wait.add_argument(
-        "channel", nargs="?", default=None, help="Optional channel path or message ID."
+        "channel",
+        nargs="?",
+        default=None,
+        help="Optional channel path or message ID (omit to watch all channels).",
     )
     p_wait.add_argument(
         "--as", dest="profile", required=True, help="Board agent profile."
@@ -486,10 +1953,53 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         const="__SELF__",
         default="__SELF__",
-        help="Handle to match (default: self; '@' added automatically if omitted).",
+        help="Handle to match (default: self across all trusted principals).",
     )
     p_wait.add_argument(
-        "--timeout", default="30m", help="Wait timeout (e.g. 30s, 10m, 30m)."
+        "--timeout",
+        default=None,
+        help="Bounded wait timeout (default: 30m when not --forever).",
+    )
+    p_wait.add_argument(
+        "--forever",
+        action="store_true",
+        help="Indefinite zero-token wait loop across --chunk-timeout intervals.",
+    )
+    p_wait.add_argument(
+        "--chunk-timeout",
+        default=DEFAULT_WAIT_CHUNK,
+        help="Per-chunk timeout when using --forever (default: 15m).",
+    )
+    p_wait.add_argument(
+        "--include-fyi",
+        action="store_true",
+        help="Wake on expect=fyi messages (default: skip expect=fyi).",
+    )
+    p_wait.add_argument(
+        "--include-self",
+        action="store_true",
+        help="Wake on self-authored mentions (default: skip self).",
+    )
+    p_wait.add_argument(
+        "--wake-on-edit",
+        action="store_true",
+        help="Wake on message.edited events (default: message.posted only).",
+    )
+    p_wait.add_argument(
+        "--no-register",
+        action="store_true",
+        help="Disable automatic armed heartbeat registration in routes channel.",
+    )
+    p_wait.add_argument(
+        "--ttl",
+        type=int,
+        default=DEFAULT_BOARD_WAIT_TTL,
+        help="Armed heartbeat TTL in seconds (default: 2700).",
+    )
+    p_wait.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit only the matched event JSON without NEXT_WAIT_CURSOR trailer.",
     )
     p_wait.add_argument(
         "--url",

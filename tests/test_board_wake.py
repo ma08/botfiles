@@ -1,10 +1,11 @@
-"""Unit tests for bin/board-wake (public-safe, no network calls)."""
+"""Unit tests for bin/board-wake V2 (public-safe, no network calls)."""
 
 from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import shlex
 import subprocess
@@ -26,6 +27,115 @@ def load_board_wake():
 
 
 bw = load_board_wake()
+
+
+class FakePopen:
+    """Minimal Popen double returning scripted (returncode, stdout, stderr) tuples."""
+
+    def __init__(self, responses: list[tuple[int, str, str]], calls: list[list[str]]):
+        self._responses = responses
+        self._calls = calls
+
+    def __call__(self, argv, **_kwargs):
+        self._calls.append(list(argv))
+        rc, out, err = self._responses.pop(0)
+        proc = mock.MagicMock()
+        proc.returncode = rc
+        proc.poll.return_value = rc
+        proc.communicate.return_value = (out, err)
+        return proc
+
+
+def _event(
+    *,
+    cursor: str,
+    ev_type: str = "message.posted",
+    channel: str = "personal",
+    labels: dict | None = None,
+    handle: str = "alice/codex/review",
+    principal: str = "local:user:alice",
+    profile: str = "codex/review",
+    text: str = "hello",
+) -> str:
+    msg = {
+        "id": cursor,
+        "channel": channel,
+        "text": text,
+        "labels": {} if labels is None else labels,
+        "author": {"handle": handle, "verified": True},
+        "by": {"principal": principal, "profile": profile},
+    }
+    return json.dumps({"event": {"cursor": cursor, "type": ev_type, "message": msg}})
+
+
+def _route_msg(
+    *,
+    msg_id: str,
+    handle: str = "alice/agy/task-1",
+    author_handle: str | None = None,
+    principal: str = "tailscale:user:alice@example.com",
+    verified: bool = True,
+    host: str = "dev-box",
+    mode: str = "board_wait",
+    status: str = "armed",
+    updated_at: str = "2026-12-27T16:00:00Z",
+    ttl_sec: int = 2700,
+    revision: int = 1,
+    target: dict | None = None,
+    deleted: bool = False,
+    payload_override: dict | None = None,
+) -> dict:
+    payload = (
+        payload_override
+        if payload_override is not None
+        else {
+            "schema": bw.ROUTE_SCHEMA,
+            "handle": handle,
+            "profile": "agy/task-1",
+            "host": host,
+            "mode": mode,
+            "status": status,
+            "target": target
+            or {
+                "channels": ["*"],
+                "zellij_session": None,
+                "zellij_tab": None,
+                "replace_claude_suggestion": False,
+                "codex_thread": None,
+                "claude_session": None,
+                "hermes_to": None,
+            },
+            "updated_at": updated_at,
+            "ttl_sec": ttl_sec,
+        }
+    )
+    return {
+        "id": msg_id,
+        "channel": "routes",
+        "text": json.dumps(payload),
+        "labels": {
+            "expect": "fyi",
+            "kind": "route",
+            "route_handle": handle.lower(),
+        },
+        "revision": revision,
+        "deleted": deleted,
+        "author": {"handle": author_handle or handle, "verified": verified},
+        "by": {"principal": principal, "profile": "agy/task-1"},
+    }
+
+
+def _whoami_cp(
+    handle: str = "alice/agy/demo",
+    principal: str = "local:user:alice",
+    profile: str = "agy/demo",
+) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(
+        args=["vb", "whoami"],
+        returncode=0,
+        stdout=json.dumps({"handle": handle, "principal": principal, "profile": profile}),
+        stderr="",
+    )
 
 
 class BoardWakeTests(unittest.TestCase):
@@ -124,7 +234,7 @@ class BoardWakeTests(unittest.TestCase):
         self.assertIn("INVALID_BODY", err.getvalue())
 
     def test_private_board_url_not_echoed_in_dry_run_and_hosted_env_preserved(self) -> None:
-        secret_url = "https://private-example.ts.net:8443/api/board"
+        secret_url = "https://board.internal.example:8443/api/board"
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"BOARD_URL": secret_url}, clear=False), redirect_stdout(out):
             rc = bw.main(
@@ -179,14 +289,7 @@ class BoardWakeTests(unittest.TestCase):
         self.assertEqual(
             cmds,
             [
-                [
-                    "claude",
-                    "--bg",
-                    "--resume",
-                    "sess-123",
-                    "--",
-                    "ping",
-                ],
+                ["claude", "--bg", "--resume", "sess-123", "--", "ping"],
                 [
                     "send-zellij-message",
                     "--zellij-session=demo-sess",
@@ -196,17 +299,10 @@ class BoardWakeTests(unittest.TestCase):
                     "--execute",
                     "--submit=enter",
                 ],
-                [
-                    "/opt/hermes/bin/hermes",
-                    "send",
-                    "--to=slack:general",
-                    "--",
-                    "ping",
-                ],
+                ["/opt/hermes/bin/hermes", "send", "--to=slack:general", "--", "ping"],
             ],
         )
 
-        # Remote Hermes uses sentinel resolved inside remote .botenv
         remote_cmds = bw.build_wake_cmds(args, "ping", remote=True)
         self.assertEqual(remote_cmds[-1][0], bw.REMOTE_HERMES_SENTINEL)
         ssh_cmd = bw.wrap_ssh_cmd("dev-box", remote_cmds[-1])
@@ -264,7 +360,7 @@ class BoardWakeTests(unittest.TestCase):
         exec_part = outer_tokens[2].split("exec ", 1)[1]
         self.assertEqual(shlex.split(exec_part), inner)
 
-    def test_fyi_suppresses_local_and_remote_wake(self) -> None:
+    def test_fyi_suppresses_local_and_remote_wake_and_route_lookup(self) -> None:
         out = io.StringIO()
         with mock.patch("subprocess.run") as run_mock, redirect_stdout(out):
             rc = bw.main(
@@ -274,6 +370,8 @@ class BoardWakeTests(unittest.TestCase):
                     "general",
                     "--as",
                     "agy/demo",
+                    "--to",
+                    "@alice/agy/worker",
                     "--expect",
                     "fyi",
                     "--body",
@@ -290,6 +388,7 @@ class BoardWakeTests(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("SILENT_FYI_NO_WAKE", text)
         self.assertNotIn("DRY_RUN_WAKE_CMD", text)
+        self.assertIn("@alice/agy/worker status update", text)
 
     def test_max_rounds_and_invalid_round_and_agy_remote_guard(self) -> None:
         for bad_round in ("0", "-1", "3"):
@@ -339,7 +438,7 @@ class BoardWakeTests(unittest.TestCase):
             args=["vb"],
             returncode=0,
             stdout='{"message":{"id":"22"}}\n',
-            stderr='warning: unknown_mention\n',
+            stderr="warning: unknown_mention\n",
         )
         out = io.StringIO()
         err = io.StringIO()
@@ -360,8 +459,14 @@ class BoardWakeTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("unknown_mention", err.getvalue())
 
-        fake_wait = subprocess.CompletedProcess(args=["vb"], returncode=0)
-        with mock.patch("subprocess.run", return_value=fake_wait) as run_mock:
+        calls: list[list[str]] = []
+        popen_double = FakePopen([(0, _event(cursor="23", labels={"expect": "action"}), "")], calls)
+        out_w = io.StringIO()
+        with (
+            mock.patch("subprocess.run", return_value=_whoami_cp()),
+            mock.patch("subprocess.Popen", side_effect=popen_double),
+            redirect_stdout(out_w),
+        ):
             rc_wait = bw.main(
                 [
                     "wait",
@@ -377,15 +482,754 @@ class BoardWakeTests(unittest.TestCase):
                 ]
             )
         self.assertEqual(rc_wait, 0)
-        called_argv = run_mock.call_args.args[0]
+        called_argv = calls[0]
         self.assertIn("--mentions=@alice/codex/review", called_argv)
         self.assertIn("--after=22", called_argv)
+        self.assertIn("--json", called_argv)
         self.assertEqual(called_argv[-2:], ["--", "general"])
+        self.assertIn("NEXT_WAIT_CURSOR: 23", out_w.getvalue())
 
     def test_extract_msg_id_nested_and_flat(self) -> None:
         self.assertEqual(bw.extract_msg_id('{"message":{"id":"14"}}'), "14")
         self.assertEqual(bw.extract_msg_id('{"id":"9"}'), "9")
         self.assertEqual(bw.extract_msg_id("not-json"), "")
+
+    def test_evaluate_wait_event_filters_fyi_self_nonpost_and_routes(self) -> None:
+        trusted = {"local:user:alice", "tailscale:user:alice@example.com"}
+
+        # expect=fyi skipped even if message itself is labeled fyi
+        ev_fyi = json.loads(_event(cursor="21", labels={"expect": "fyi"}))["event"]
+        self.assertEqual(
+            bw.evaluate_wait_event(
+                ev_fyi, profile="agy/demo", self_handle="alice/agy/demo", trusted_principals=trusted
+            ),
+            (False, "skip_expect_fyi", "21"),
+        )
+
+        # Unlabeled human Inspector post wakes!
+        ev_human = json.loads(_event(cursor="22", labels={}))["event"]
+        self.assertEqual(
+            bw.evaluate_wait_event(
+                ev_human, profile="agy/demo", self_handle="alice/agy/demo", trusted_principals=trusted
+            ),
+            (True, "match", "22"),
+        )
+
+        # Non-post reaction / edit events skipped by default
+        ev_react = json.loads(_event(cursor="23", ev_type="reaction.added"))["event"]
+        self.assertEqual(
+            bw.evaluate_wait_event(
+                ev_react, profile="agy/demo", self_handle="alice/agy/demo", trusted_principals=trusted
+            )[0],
+            False,
+        )
+        ev_edit = json.loads(_event(cursor="24", ev_type="message.edited"))["event"]
+        self.assertFalse(
+            bw.evaluate_wait_event(
+                ev_edit, profile="agy/demo", self_handle="alice/agy/demo", trusted_principals=trusted
+            )[0]
+        )
+        self.assertTrue(
+            bw.evaluate_wait_event(
+                ev_edit,
+                profile="agy/demo",
+                self_handle="alice/agy/demo",
+                trusted_principals=trusted,
+                wake_on_edit=True,
+            )[0]
+        )
+
+        # routes channel always skipped
+        ev_route = json.loads(_event(cursor="25", channel="routes"))["event"]
+        self.assertEqual(
+            bw.evaluate_wait_event(
+                ev_route, profile="agy/demo", self_handle="alice/agy/demo", trusted_principals=trusted
+            ),
+            (False, "skip_routes_channel", "25"),
+        )
+
+        # Self-mention skipped across trusted principals
+        ev_self = json.loads(
+            _event(
+                cursor="26",
+                handle="alice/agy/demo",
+                principal="tailscale:user:alice@example.com",
+                profile="agy/demo",
+            )
+        )["event"]
+        self.assertEqual(
+            bw.evaluate_wait_event(
+                ev_self, profile="agy/demo", self_handle="alice/agy/demo", trusted_principals=trusted
+            )[0],
+            False,
+        )
+
+    def test_wait_forever_skips_fyi_retries_timeout_and_resolves_self_handle(self) -> None:
+        calls: list[list[str]] = []
+        responses = [
+            (0, _event(cursor="21", labels={"expect": "fyi"}), ""),
+            (1, json.dumps({"status": "error", "reason": "timeout", "message": "Nothing matched"}), ""),
+            (0, _event(cursor="23", labels={"expect": "action"}), ""),
+        ]
+        popen_double = FakePopen(responses, calls)
+        run_calls: list[list[str]] = []
+
+        def fake_run(argv, **_kwargs):
+            run_calls.append(list(argv))
+            if argv[1] == "whoami":
+                return _whoami_cp(handle="alice/agy/demo", principal="local:user:alice")
+            if argv[1] == "read" and "--mentions" in argv:
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0, stdout='{"threads":[],"cursor":"20"}', stderr=""
+                )
+            if argv[1] == "read" and "routes" in argv:
+                return subprocess.CompletedProcess(
+                    args=argv, returncode=0, stdout='{"threads":[],"cursor":"20"}', stderr=""
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=0, stdout='{"message":{"id":"99"}}', stderr=""
+            )
+
+        out = io.StringIO()
+        with (
+            mock.patch("subprocess.run", side_effect=fake_run),
+            mock.patch("subprocess.Popen", side_effect=popen_double),
+            redirect_stdout(out),
+        ):
+            rc = bw.main(
+                [
+                    "wait",
+                    "--as",
+                    "agy/demo",
+                    "--forever",
+                    "--chunk-timeout",
+                    "10s",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 3)
+        # All channels: no trailing channel arg
+        self.assertIn("--mentions=@alice/agy/demo", calls[0])
+        self.assertIn("--after=20", calls[0])
+        self.assertNotIn("general", calls[0])
+        # After skipping #21 fyi, next call advances cursor to 21!
+        self.assertIn("--after=21", calls[1])
+        self.assertIn("--after=21", calls[2])
+        self.assertIn("NEXT_WAIT_CURSOR: 23", out.getvalue())
+
+    def test_wait_forever_rejects_timeout_and_fails_fast_on_401(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = bw.main(["wait", "--as", "agy/demo", "--forever", "--timeout", "10m"])
+        self.assertEqual(rc, 2)
+        self.assertIn("INVALID_FLAG_COMBO", err.getvalue())
+
+        calls: list[list[str]] = []
+        popen_401 = FakePopen(
+            [
+                (
+                    1,
+                    json.dumps(
+                        {
+                            "status": "error",
+                            "reason": "unauthorized",
+                            "message": "bad token",
+                            "data": {"error": {"status": 401}},
+                        }
+                    ),
+                    "",
+                )
+            ],
+            calls,
+        )
+        err_401 = io.StringIO()
+        with (
+            mock.patch("subprocess.run", return_value=_whoami_cp()),
+            mock.patch("subprocess.Popen", side_effect=popen_401),
+            redirect_stderr(err_401),
+        ):
+            rc_401 = bw.main(
+                ["wait", "--as", "agy/demo", "--forever", "--after", "10", "--no-register"]
+            )
+        self.assertEqual(rc_401, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("bad token", err_401.getvalue())
+
+    def test_wait_forever_backs_off_on_network_error_and_recovers(self) -> None:
+        calls: list[list[str]] = []
+        popen_double = FakePopen(
+            [
+                (
+                    1,
+                    json.dumps(
+                        {
+                            "status": "error",
+                            "reason": "network_error",
+                            "message": "unreachable",
+                            "data": {"error": {"status": 502}},
+                        }
+                    ),
+                    "",
+                ),
+                (0, _event(cursor="30", labels={}), ""),
+            ],
+            calls,
+        )
+        err = io.StringIO()
+        out = io.StringIO()
+        with (
+            mock.patch("subprocess.run", return_value=_whoami_cp()),
+            mock.patch("subprocess.Popen", side_effect=popen_double),
+            mock.patch("time.sleep") as sleep_mock,
+            redirect_stderr(err),
+            redirect_stdout(out),
+        ):
+            rc = bw.main(
+                ["wait", "--as", "agy/demo", "--forever", "--after", "29", "--no-register"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(sleep_mock.called)
+        self.assertIn("WAIT_DEGRADED", err.getvalue())
+        self.assertIn("WAIT_RECOVERED", err.getvalue())
+        self.assertIn("NEXT_WAIT_CURSOR: 30", out.getvalue())
+
+    def test_upsert_route_edits_own_principal_and_posts_for_new_principal(self) -> None:
+        payload = bw.build_route_payload(
+            handle="alice/agy/task-1",
+            profile="agy/task-1",
+            host="gpu-box",
+            mode="board_wait",
+            status="armed",
+            ttl_sec=2700,
+        )
+
+        # Case 1: Only another principal's message exists -> must POST new message
+        other_msg = _route_msg(msg_id="50", principal="tailscale:user:alice@example.com", revision=50)
+        seen_cmds: list[list[str]] = []
+
+        def fake_run_post(argv, **_kwargs):
+            seen_cmds.append(list(argv))
+            if argv[1] == "read":
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout=json.dumps({"threads": [{"message": other_msg}]}),
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=0, stdout='{"message":{"id":"51"}}', stderr=""
+            )
+
+        with mock.patch("subprocess.run", side_effect=fake_run_post):
+            ok, detail = bw.upsert_route(
+                profile="agy/task-1",
+                payload=payload,
+                url_args=[],
+                vb_env={},
+                caller_principal="local:user:alice",
+            )
+        self.assertTrue(ok)
+        self.assertEqual(detail, "posted:51")
+        self.assertEqual(seen_cmds[1][1], "post")
+        self.assertIn("--no-sync", seen_cmds[1])
+        self.assertIn("expect=fyi", seen_cmds[1])
+
+        # Case 2: Caller's own principal message exists -> must EDIT in place with --if-revision
+        own_msg = _route_msg(msg_id="51", principal="local:user:alice", revision=52)
+        seen_cmds.clear()
+
+        def fake_run_edit(argv, **_kwargs):
+            seen_cmds.append(list(argv))
+            if argv[1] == "read":
+                return subprocess.CompletedProcess(
+                    args=argv,
+                    returncode=0,
+                    stdout=json.dumps({"threads": [{"message": own_msg}]}),
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(
+                args=argv, returncode=0, stdout='{"message":{"id":"51"}}', stderr=""
+            )
+
+        with mock.patch("subprocess.run", side_effect=fake_run_edit):
+            ok2, detail2 = bw.upsert_route(
+                profile="agy/task-1",
+                payload=payload,
+                url_args=[],
+                vb_env={},
+                caller_principal="local:user:alice",
+            )
+        self.assertTrue(ok2)
+        self.assertEqual(detail2, "edited:51")
+        self.assertEqual(seen_cmds[1][1], "edit")
+        self.assertIn("--if-revision", seen_cmds[1])
+        self.assertIn("52", seen_cmds[1])
+
+    def test_resolve_route_security_invariants(self) -> None:
+        env = {
+            "BOARD_TRUSTED_PRINCIPALS": "local:user:alice,tailscale:user:alice@example.com",
+            "BOT_MACHINE_SSH_ALIAS": "gpu-box",
+            "BOT_MAC_HOST": "mac-box",
+        }
+        now_ts = bw.parse_iso_utc("2026-12-27T16:10:00Z")
+        who = {"principal": "local:user:alice", "handle": "alice/agy/coord"}
+
+        bad_msgs = [
+            _route_msg(msg_id="1", verified=False),
+            _route_msg(msg_id="2", author_handle="mallory/agy/evil"),
+            _route_msg(msg_id="3", principal="tailscale:user:alice@otherdomain.com"),
+            _route_msg(
+                msg_id="4",
+                mode="claude",
+                target={"claude_session": "--dangerously-skip-permissions"},
+            ),
+            _route_msg(
+                msg_id="5",
+                mode="hermes",
+                target={"hermes_to": "bad-no-colon"},
+            ),
+        ]
+        with mock.patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=["vb"],
+                returncode=0,
+                stdout=json.dumps({"threads": [{"message": m} for m in bad_msgs]}),
+                stderr="",
+            ),
+        ):
+            res = bw.resolve_route(
+                "alice/agy/task-1", "agy/coord", [], env, whoami=who, now_ts=now_ts
+            )
+        self.assertEqual(res["state"], "no_route")
+
+        # Expired waiter classified distinctly
+        expired_msg = _route_msg(
+            msg_id="6",
+            updated_at="2026-12-27T14:00:00Z",
+            ttl_sec=2700,
+        )
+        with mock.patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=["vb"],
+                returncode=0,
+                stdout=json.dumps({"threads": [{"message": expired_msg}]}),
+                stderr="",
+            ),
+        ):
+            res_exp = bw.resolve_route(
+                "alice/agy/task-1", "agy/coord", [], env, whoami=who, now_ts=now_ts
+            )
+        self.assertEqual(res_exp["state"], "waiter_expired")
+
+    def test_post_to_armed_unarmed_local_push_and_untrusted_host(self) -> None:
+        env = {
+            "BOARD_TRUSTED_PRINCIPALS": "local:user:alice,tailscale:user:alice@example.com",
+            "BOT_MACHINE_SSH_ALIAS": "gpu-box",
+            "BOT_MAC_HOST": "mac-box",
+        }
+        fresh_ts = bw.utc_now_iso()
+
+        # 1. Armed board_wait -> exit 0 + WAKE_ROUTE: board_wait_armed
+        armed_msg = _route_msg(msg_id="70", handle="alice/agy/worker", updated_at=fresh_ts)
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"80"}}', ""),
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": armed_msg}]}), ""
+                ),
+            ]
+            rc = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/agy/worker",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Please check this.",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("WAKE_ROUTE: board_wait_armed", out.getvalue())
+
+        # 2. Disarmed target -> exit 75 + ALREADY_POSTED_DO_NOT_REPOST
+        disarmed_msg = _route_msg(
+            msg_id="71", handle="alice/agy/worker", status="disarmed", updated_at=fresh_ts
+        )
+        err_u = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err_u),
+        ):
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"81"}}', ""),
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": disarmed_msg}]}), ""
+                ),
+            ]
+            rc_u = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/agy/worker",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Ping",
+                ]
+            )
+        self.assertEqual(rc_u, bw.EXIT_UNARMED)
+        self.assertIn("TARGET_UNARMED", err_u.getvalue())
+        self.assertIn("ALREADY_POSTED_DO_NOT_REPOST", err_u.getvalue())
+
+        # 3. Same disarmed target with --allow-unarmed -> exit 0
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"82"}}', ""),
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": disarmed_msg}]}), ""
+                ),
+            ]
+            rc_allow = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/agy/worker",
+                    "--allow-unarmed",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Ping",
+                ]
+            )
+        self.assertEqual(rc_allow, 0)
+
+        # 4. Local push route executes send-zellij-message WITHOUT ssh
+        local_push = _route_msg(
+            msg_id="72",
+            handle="alice/codex/worker",
+            host="gpu-box",
+            mode="zellij",
+            updated_at=fresh_ts,
+            target={"zellij_session": "task-1", "zellij_tab": "main"},
+        )
+        out_lp = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(out_lp),
+        ):
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"83"}}', ""),
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": local_push}]}), ""
+                ),
+                subprocess.CompletedProcess(["send-zellij-message"], 0, "", ""),
+            ]
+            rc_lp = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/codex/worker",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Go",
+                ]
+            )
+        self.assertEqual(rc_lp, 0)
+        wake_argv = run_mock.call_args_list[-1].args[0]
+        self.assertEqual(wake_argv[0], "send-zellij-message")
+        self.assertNotIn("ssh", wake_argv)
+
+        # 5. Untrusted SSH host -> exit 78
+        evil_push = _route_msg(
+            msg_id="73",
+            handle="alice/codex/worker",
+            host="attacker.example.com",
+            mode="zellij",
+            updated_at=fresh_ts,
+            target={"zellij_session": "task-1"},
+        )
+        err_evil = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err_evil),
+        ):
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"84"}}', ""),
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": evil_push}]}), ""
+                ),
+            ]
+            rc_evil = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/codex/worker",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Go",
+                ]
+            )
+        self.assertEqual(rc_evil, bw.EXIT_UNTRUSTED_HOST)
+        self.assertIn("UNTRUSTED_ROUTE_HOST", err_evil.getvalue())
+
+    def test_ensure_mentions_in_body(self) -> None:
+        self.assertEqual(
+            bw.ensure_mentions_in_body("Hello!", ["alice/agy/task"]),
+            "@alice/agy/task Hello!",
+        )
+        self.assertEqual(
+            bw.ensure_mentions_in_body("Ping @alice/agy/task now", ["alice/agy/task"]),
+            "Ping @alice/agy/task now",
+        )
+        # Code spans / fences / invalid boundaries must prepend a real mention
+        self.assertTrue(
+            bw.ensure_mentions_in_body("See `@alice/agy/task`", ["alice/agy/task"]).startswith(
+                "@alice/agy/task "
+            )
+        )
+        self.assertTrue(
+            bw.ensure_mentions_in_body("Check @@alice/agy/task", ["alice/agy/task"]).startswith(
+                "@alice/agy/task "
+            )
+        )
+        self.assertTrue(
+            bw.ensure_mentions_in_body("Ping @alice/agy/task:123", ["alice/agy/task"]).startswith(
+                "@alice/agy/task "
+            )
+        )
+        # Trailing sentence period still counts as a mention
+        self.assertEqual(
+            bw.ensure_mentions_in_body("Ping @alice/agy/task.", ["alice/agy/task"]),
+            "Ping @alice/agy/task.",
+        )
+
+    def test_carbon_audit_fixes_channels_hermes_cursor_and_multitarget(self) -> None:
+        env = {
+            "BOARD_TRUSTED_PRINCIPALS": "local:user:alice,tailscale:user:alice@example.com",
+            "BOT_MACHINE_SSH_ALIAS": "gpu-box",
+            "BOT_MAC_HOST": "mac-box",
+        }
+        fresh_ts = bw.utc_now_iso()
+
+        # Blocker 1: channel-scoped armed waiter rejects post to different channel
+        ops_waiter = _route_msg(
+            msg_id="90",
+            handle="alice/agy/ops",
+            updated_at=fresh_ts,
+            target={"channels": ["ops"]},
+        )
+        err_cm = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err_cm),
+        ):
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"91","channel":"personal"}}', ""),
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": ops_waiter}]}), ""
+                ),
+            ]
+            rc_cm = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/agy/ops",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "check",
+                ]
+            )
+        self.assertEqual(rc_cm, bw.EXIT_UNARMED)
+        self.assertIn("channel_mismatch", err_cm.getvalue())
+
+        # Blocker 2: '@' in valid Hermes address is escaped as \u0040 inside routes JSON
+        hermes_payload = bw.build_route_payload(
+            handle="alice/hermes/mail",
+            profile="hermes/mail",
+            host="gpu-box",
+            mode="hermes",
+            status="armed",
+            ttl_sec=86400,
+            hermes_to="email:alice@example.com",
+        )
+        seen_post: list[list[str]] = []
+
+        def fake_hermes_upsert(argv, **_kwargs):
+            seen_post.append(list(argv))
+            if argv[1] == "read":
+                return subprocess.CompletedProcess(argv, 0, '{"threads":[]}', "")
+            return subprocess.CompletedProcess(argv, 0, '{"message":{"id":"92"}}', "")
+
+        with mock.patch("subprocess.run", side_effect=fake_hermes_upsert):
+            ok_h, _ = bw.upsert_route(
+                profile="hermes/mail",
+                payload=hermes_payload,
+                url_args=[],
+                vb_env={},
+                caller_principal="local:user:alice",
+            )
+        self.assertTrue(ok_h)
+        raw_body = seen_post[1][-1]
+        self.assertNotIn("@", raw_body)
+        self.assertEqual(json.loads(raw_body)["target"]["hermes_to"], "email:alice@example.com")
+
+        # High 4: brand-new channel falls back to board-wide cursor, never "0"
+        with mock.patch("subprocess.run") as run_mock:
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(
+                    ["vb"], 1, '{"status":"error","reason":"channel_not_found"}', ""
+                ),
+                subprocess.CompletedProcess(["vb"], 0, '{"threads":[],"cursor":"x1.abc"}', ""),
+            ]
+            self.assertEqual(bw.capture_head_cursor("brand-new", "agy/demo", [], {}), "x1.abc")
+
+        # High 6: multi-target post continues to target 2 when target 1 has untrusted host
+        evil_r = _route_msg(
+            msg_id="93",
+            handle="alice/codex/evil",
+            host="attacker.example.com",
+            mode="zellij",
+            updated_at=fresh_ts,
+            target={"zellij_session": "s1"},
+        )
+        good_r = _route_msg(
+            msg_id="94",
+            handle="alice/codex/good",
+            host="gpu-box",
+            mode="zellij",
+            updated_at=fresh_ts,
+            target={"zellij_session": "s2"},
+        )
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            run_mock.side_effect = [
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"95","channel":"personal"}}', ""),
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": evil_r}]}), ""
+                ),
+                subprocess.CompletedProcess(
+                    ["vb"], 0, json.dumps({"threads": [{"message": good_r}]}), ""
+                ),
+                subprocess.CompletedProcess(["send-zellij-message"], 0, "", ""),
+            ]
+            rc_mt = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/codex/evil",
+                    "--to",
+                    "@alice/codex/good",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "go",
+                ]
+            )
+        self.assertEqual(rc_mt, bw.EXIT_UNTRUSTED_HOST)
+        self.assertEqual(run_mock.call_args_list[-1].args[0][0], "send-zellij-message")
+
+        # High 7: --dry-run makes zero live vb network calls for post --to and register
+        with mock.patch("subprocess.run") as run_mock, redirect_stdout(io.StringIO()):
+            rc_pd = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/agy/worker",
+                    "--expect",
+                    "action",
+                    "--dry-run",
+                    "--body",
+                    "hi",
+                ]
+            )
+            rc_rd = bw.main(
+                [
+                    "register",
+                    "--as",
+                    "codex/worker",
+                    "--host",
+                    "gpu-box",
+                    "--wake-zellij",
+                    "w1",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(rc_pd, 0)
+        self.assertEqual(rc_rd, 0)
+        run_mock.assert_not_called()
+
+        # Medium 8: login_required and exit code 2 classify as fatal
+        self.assertEqual(
+            bw.classify_vb_error({"reason": "login_required", "status": 0}), "fatal_auth"
+        )
+        self.assertEqual(
+            bw.classify_vb_error({"reason": "", "status": None}, returncode=2), "fatal_usage"
+        )
 
 
 if __name__ == "__main__":
