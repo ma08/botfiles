@@ -49,6 +49,8 @@ VALID_ROUTE_MODES = (
     "claude",
     "hermes",
     "manual_gui",
+    "codex_desktop",
+    "relay",
 )
 PUSH_ROUTE_MODES = ("zellij", "codex", "claude", "hermes")
 VALID_ROUTE_STATUSES = ("armed", "disarmed")
@@ -60,6 +62,12 @@ DEFAULT_WAIT_CHUNK = "15m"
 DEFAULT_BOUNDED_TIMEOUT = "30m"
 DEFAULT_BOARD_WAIT_TTL = 2700
 DEFAULT_PUSH_TTL = 86400
+DEFAULT_RELAY_PROFILE = "codex/desktop-relay"
+DEFAULT_RELAY_TTL = 900
+MAX_DELIVERED_HISTORY = 500
+HOSTED_CURSOR_RE = re.compile(r"\A(?:x1\.([0-9a-z]{6,12})\.(\d+)\.c1\.|y1\.([0-9a-z]{6,12})\.c1\.)")
+CODEX_HOST_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+SETTLED_MENTION_RE = re.compile(r"@\[([^\]+]+)\+([^\]]+)\]")
 
 FATAL_ERROR_STATUSES = frozenset({400, 401, 403, 404, 501})
 FATAL_USAGE_REASONS = frozenset(
@@ -178,6 +186,26 @@ def validate_hermes_to(value: str) -> str:
             f"INVALID_VALUE: --wake-hermes must match {HERMES_TO_RE.pattern}"
         )
     return value
+
+
+def validate_codex_host_id(value: str) -> str:
+    validate_option_value("--codex-host-id", value)
+    if not CODEX_HOST_ID_RE.fullmatch(value):
+        raise ValueError(
+            f"INVALID_VALUE: --codex-host-id must match {CODEX_HOST_ID_RE.pattern}"
+        )
+    return value
+
+
+def default_relay_handle(caller_handle: str, env: dict[str, str] | None = None) -> str:
+    source = os.environ if env is None else env
+    override = source.get("BOARD_CODEX_RELAY_HANDLE", "").strip()
+    if override:
+        return normalize_handle(override)
+    owner = caller_handle.strip().lstrip("@").split("/", 1)[0]
+    if not owner:
+        raise ValueError("INVALID_HANDLE: cannot derive relay handle from empty caller handle.")
+    return normalize_handle(f"{owner}/{DEFAULT_RELAY_PROFILE}")
 
 
 def parse_duration_seconds(value: str) -> int:
@@ -461,6 +489,7 @@ def build_route_payload(
     zellij_tab: str | None = None,
     replace_claude_suggestion: bool = False,
     codex_thread: str | None = None,
+    codex_host_id: str | None = None,
     claude_session: str | None = None,
     hermes_to: str | None = None,
     now_ts: float | None = None,
@@ -482,10 +511,17 @@ def build_route_payload(
         validate_option_value("--wake-zellij-tab", zellij_tab)
     if codex_thread is not None:
         validate_session_id("--wake-codex", codex_thread)
+    if codex_host_id is not None:
+        validate_codex_host_id(codex_host_id)
     if claude_session is not None:
         validate_session_id("--wake-claude", claude_session)
     if hermes_to is not None:
         validate_hermes_to(hermes_to)
+    if mode == "codex_desktop":
+        if not codex_thread:
+            raise ValueError("INVALID_VALUE: codex_desktop mode requires --codex-desktop <thread_id>.")
+        if not codex_host_id:
+            codex_host_id = "local"
 
     ch_list = list(channels) if channels else ["*"]
     for ch in ch_list:
@@ -505,6 +541,7 @@ def build_route_payload(
             "zellij_tab": zellij_tab,
             "replace_claude_suggestion": bool(replace_claude_suggestion),
             "codex_thread": codex_thread,
+            "codex_host_id": codex_host_id,
             "claude_session": claude_session,
             "hermes_to": hermes_to,
         },
@@ -579,6 +616,7 @@ def validate_route_payload(
     z_tab = target.get("zellij_tab")
     rep_sugg = target.get("replace_claude_suggestion", False)
     c_thread = target.get("codex_thread")
+    c_host_id = target.get("codex_host_id")
     cl_sess = target.get("claude_session")
     h_to = target.get("hermes_to")
 
@@ -598,6 +636,10 @@ def validate_route_payload(
             if not isinstance(c_thread, str):
                 return None
             validate_session_id("codex_thread", c_thread)
+        if c_host_id is not None:
+            if not isinstance(c_host_id, str):
+                return None
+            validate_codex_host_id(c_host_id)
         if cl_sess is not None:
             if not isinstance(cl_sess, str):
                 return None
@@ -617,6 +659,8 @@ def validate_route_payload(
         return None
     if mode == "hermes" and (not h_to or not host):
         return None
+    if mode == "codex_desktop" and (not c_thread or not c_host_id):
+        return None
 
     return {
         "schema": ROUTE_SCHEMA,
@@ -631,6 +675,7 @@ def validate_route_payload(
             "zellij_tab": z_tab,
             "replace_claude_suggestion": rep_sugg,
             "codex_thread": c_thread,
+            "codex_host_id": c_host_id,
             "claude_session": cl_sess,
             "hermes_to": h_to,
         },
@@ -787,7 +832,7 @@ def best_effort_upsert_wait_route(
     vb_env: dict[str, str],
     caller_principal: str,
     timeout: int = 3,
-) -> None:
+) -> bool:
     try:
         payload = build_route_payload(
             handle=handle,
@@ -798,7 +843,7 @@ def best_effort_upsert_wait_route(
             ttl_sec=ttl_sec,
             channels=[channel or "*"],
         )
-        upsert_route(
+        ok, _ = upsert_route(
             profile=profile,
             payload=payload,
             url_args=url_args,
@@ -806,8 +851,9 @@ def best_effort_upsert_wait_route(
             caller_principal=caller_principal,
             timeout=timeout,
         )
+        return ok
     except Exception:
-        pass
+        return False
 
 
 def resolve_route(
@@ -818,6 +864,7 @@ def resolve_route(
     *,
     whoami: dict[str, Any] | None = None,
     now_ts: float | None = None,
+    check_relay: bool = True,
 ) -> dict[str, Any]:
     norm_handle = normalize_handle(handle)
     who = (
@@ -864,6 +911,7 @@ def resolve_route(
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     effective_epoch, rev, route, msg = candidates[0]
     age_sec = max(0, int(now - effective_epoch))
+    relay_info: dict[str, Any] | None = None
 
     if route["mode"] == "manual_gui":
         state = "manual_gui"
@@ -871,12 +919,40 @@ def resolve_route(
         state = "disarmed"
     elif age_sec > route["ttl_sec"]:
         state = "waiter_expired" if route["mode"] == "board_wait" else "route_expired"
-    elif route["mode"] == "board_wait":
+    elif route["mode"] in ("board_wait", "relay"):
         state = "armed"
+    elif route["mode"] == "codex_desktop":
+        if not check_relay:
+            state = "relay_ready"
+        else:
+            relay_h = default_relay_handle(str(route["handle"]), vb_env)
+            relay_res = resolve_route(
+                relay_h,
+                profile,
+                url_args,
+                vb_env,
+                whoami=who,
+                now_ts=now,
+                check_relay=False,
+            )
+            relay_route = relay_res.get("route") or {}
+            if relay_route.get("mode") == "relay" and relay_res.get("state") == "armed":
+                state = "relay_ready"
+                relay_info = {
+                    "handle": relay_h,
+                    "age_sec": relay_res.get("age_sec"),
+                    "host": relay_route.get("host"),
+                }
+            else:
+                state = "relay_offline"
+                relay_info = {
+                    "handle": relay_h,
+                    "state": relay_res.get("state"),
+                }
     else:
         state = "push_ready"
 
-    return {
+    result: dict[str, Any] = {
         "handle": norm_handle,
         "state": state,
         "route": {
@@ -895,6 +971,9 @@ def resolve_route(
         },
         "age_sec": age_sec,
     }
+    if relay_info is not None:
+        result["relay"] = relay_info
+    return result
 
 
 def build_wake_cmds(
@@ -1304,6 +1383,16 @@ def cmd_post(args: argparse.Namespace) -> int:
         route = resolved["route"]
 
         if state == "armed":
+            if route.get("mode") == "relay":
+                had_unarmed = True
+                print(
+                    f"DELIVERY_WARNING: TARGET_UNARMED handle={target_handle} "
+                    f"reason=relay_not_a_target msg_id={msg_id} "
+                    f'note="ALREADY_POSTED_DO_NOT_REPOST: message #{msg_id} is saved on Board, '
+                    'but relay handles do not receive mentions."',
+                    file=sys.stderr,
+                )
+                continue
             watched = (route.get("target") or {}).get("channels") or ["*"]
             if "*" not in watched and not (set(watched) & match_channels):
                 had_unarmed = True
@@ -1320,6 +1409,16 @@ def cmd_post(args: argparse.Namespace) -> int:
             print(
                 f"WAKE_ROUTE: board_wait_armed handle={target_handle} "
                 f"host={host_label} age={resolved['age_sec']}s"
+            )
+            continue
+
+        if state == "relay_ready":
+            relay = resolved.get("relay") or {}
+            tgt = route.get("target") or {}
+            print(
+                f"WAKE_ROUTE: codex_desktop_relay handle={target_handle} "
+                f"relay={relay.get('handle', '-')} relay_age={relay.get('age_sec', '-')}s "
+                f"thread={tgt.get('codex_thread', '-')} host_id={tgt.get('codex_host_id', '-')}"
             )
             continue
 
@@ -1373,11 +1472,13 @@ def cmd_register(args: argparse.Namespace) -> int:
             raise ValueError(f"INVALID_TTL: {args.ttl} must be > 0.")
         if args.wake_zellij_tab and not args.wake_zellij:
             raise ValueError("INVALID_FLAG_COMBO: --wake-zellij-tab requires --wake-zellij.")
+        if args.codex_host_id and not args.codex_desktop:
+            raise ValueError("INVALID_FLAG_COMBO: --codex-host-id requires --codex-desktop.")
         url_args, vb_env = resolve_vb_url_args_and_env(args.url)
         host = args.host
         if args.host is not None:
             validate_host_alias(args.host)
-        elif not args.disarm and not args.manual_gui:
+        elif not args.disarm and not args.manual_gui and not args.codex_desktop:
             host = get_preferred_local_host(vb_env)
             if not host:
                 raise ValueError(
@@ -1387,12 +1488,19 @@ def cmd_register(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
+    codex_thread_val = args.wake_codex
+    codex_host_id_val: str | None = None
     if args.disarm:
         mode = "board_wait"
         status = "disarmed"
     elif args.manual_gui:
         mode = "manual_gui"
         status = "armed"
+    elif args.codex_desktop:
+        mode = "codex_desktop"
+        status = "armed"
+        codex_thread_val = args.codex_desktop
+        codex_host_id_val = args.codex_host_id or "local"
     elif args.wake_zellij:
         mode = "zellij"
         status = "armed"
@@ -1425,7 +1533,8 @@ def cmd_register(args: argparse.Namespace) -> int:
             zellij_session=args.wake_zellij,
             zellij_tab=args.wake_zellij_tab,
             replace_claude_suggestion=args.replace_claude_suggestion,
-            codex_thread=args.wake_codex,
+            codex_thread=codex_thread_val,
+            codex_host_id=codex_host_id_val,
             claude_session=args.wake_claude,
             hermes_to=args.wake_hermes,
         )
@@ -1488,9 +1597,508 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
     if not host_allowed:
         return EXIT_UNTRUSTED_HOST
-    if resolved["state"] in ("armed", "push_ready"):
+    if resolved["state"] in ("armed", "push_ready", "relay_ready"):
         return 0
     return EXIT_UNARMED
+
+
+def _parse_hosted_cursor(cursor: str) -> tuple[int, int] | None:
+    m = HOSTED_CURSOR_RE.match(cursor)
+    if not m:
+        return None
+    if m.group(1) is not None:
+        return (int(m.group(1), 36), int(m.group(2) or "0"))
+    return (int(m.group(3), 36), 0)
+
+
+def _cursor_is_newer(candidate: str, current: str) -> bool:
+    if not candidate:
+        return False
+    if not current:
+        return True
+    if candidate.isdigit() and current.isdigit():
+        return int(candidate) > int(current)
+    cand_h = _parse_hosted_cursor(candidate)
+    curr_h = _parse_hosted_cursor(current)
+    if cand_h is not None and curr_h is not None:
+        return cand_h > curr_h
+    return False
+
+
+def _atomic_write_json(path_str: str, payload: dict[str, Any]) -> None:
+    import tempfile
+
+    parent = os.path.dirname(os.path.abspath(path_str))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".board-wake-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, separators=(",", ":"))
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path_str)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _load_relay_state(path_str: str) -> dict[str, Any] | None:
+    if not os.path.exists(path_str):
+        return None
+    with open(path_str, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("INVALID_RELAY_STATE: state file must be a JSON object.")
+    delivered = data.get("delivered")
+    if not isinstance(delivered, list):
+        delivered = []
+    return {
+        "cursor": str(data.get("cursor") or ""),
+        "delivered": [str(x) for x in delivered[-MAX_DELIVERED_HISTORY:]],
+    }
+
+
+def _message_mentions_route(
+    msg: dict[str, Any],
+    *,
+    handle: str,
+    profile: str,
+    trusted_principals: set[str],
+) -> bool:
+    text = str(msg.get("text") or "")
+    if not text:
+        return False
+    prose = CODE_FENCE_RE.sub(lambda m: " " * len(m.group(0)), text)
+    prose = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), prose)
+    pat = re.compile(
+        rf"(?<![A-Za-z0-9_@.-])@{re.escape(handle)}(?!:\S|[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9]))",
+        re.I,
+    )
+    if pat.search(prose):
+        return True
+    for match in SETTLED_MENTION_RE.finditer(prose):
+        principal = match.group(1).strip()
+        prof = match.group(2).strip()
+        if prof.lower() == profile.lower() and principal in trusted_principals:
+            return True
+    return False
+
+
+def _list_active_codex_desktop_routes(
+    profile: str,
+    url_args: list[str],
+    vb_env: dict[str, str],
+    *,
+    trusted_principals: set[str],
+    now_ts: float,
+) -> list[dict[str, Any]]:
+    cmd = [
+        "vb",
+        "read",
+        "--as",
+        profile,
+        *url_args,
+        "--label",
+        "kind=route",
+        "-n",
+        "500",
+        "--json",
+        "--",
+        ROUTES_CHANNEL,
+    ]
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, env=vb_env, timeout=REGISTRY_TIMEOUT_SECONDS
+    )
+    if proc.returncode != 0:
+        info = parse_vb_error(proc.stdout, proc.stderr)
+        if str(info.get("reason") or "").lower() == "channel_not_found":
+            return []
+        raise RuntimeError(
+            f"ROUTES_READ_FAILED ({classify_vb_error(info, returncode=proc.returncode)}): "
+            f"{info['message'] or 'vb read routes failed'}"
+        )
+    data = json.loads(proc.stdout)
+    threads = data.get("threads") if isinstance(data, dict) else []
+    by_handle: dict[str, tuple[float, int, dict[str, Any]]] = {}
+    for item in threads if isinstance(threads, list) else []:
+        msg = item.get("message") if isinstance(item, dict) else None
+        if not isinstance(msg, dict) or msg.get("deleted"):
+            continue
+        author = msg.get("author")
+        by = msg.get("by")
+        if not isinstance(author, dict) or author.get("verified") is not True:
+            continue
+        author_handle = author.get("handle")
+        if not isinstance(author_handle, str):
+            continue
+        if not isinstance(by, dict) or by.get("principal") not in trusted_principals:
+            continue
+        try:
+            raw_payload = json.loads(msg.get("text", ""))
+        except (TypeError, json.JSONDecodeError):
+            continue
+        validated = validate_route_payload(raw_payload, expected_handle=author_handle)
+        if validated is None:
+            continue
+        server_epoch = parse_iso_utc(msg.get("editedAt") or msg.get("createdAt") or "")
+        effective_epoch = server_epoch if server_epoch is not None else validated["updated_epoch"]
+        if effective_epoch > now_ts + MAX_FUTURE_SKEW_SECONDS:
+            continue
+        rev = int(msg.get("revision") or msg.get("version") or 0)
+        key = validated["handle"].lower()
+        prev = by_handle.get(key)
+        if prev is None or (effective_epoch, rev) > (prev[0], prev[1]):
+            by_handle[key] = (effective_epoch, rev, validated)
+
+    active: list[dict[str, Any]] = []
+    for effective_epoch, _rev, route in by_handle.values():
+        age_sec = max(0, int(now_ts - effective_epoch))
+        if (
+            route["mode"] == "codex_desktop"
+            and route["status"] == "armed"
+            and age_sec <= route["ttl_sec"]
+        ):
+            active.append(route)
+    return active
+
+
+def cmd_relay_poll(args: argparse.Namespace) -> int:
+    try:
+        validate_profile(args.profile)
+        if args.ttl <= 0 or args.max_deliveries <= 0:
+            raise ValueError("INVALID_VALUE: --ttl and --max-deliveries must be > 0.")
+        url_args, vb_env = resolve_vb_url_args_and_env(args.url)
+        who = vb_whoami(args.profile, url_args, vb_env)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 2 if "INVALID_" in str(exc) else 1
+
+    relay_handle = str(who["handle"])
+    caller_principal = str(who["principal"])
+    trusted_principals = get_trusted_principals(caller_principal, vb_env)
+
+    if not args.no_heartbeat:
+        try:
+            hb_payload = build_route_payload(
+                handle=relay_handle,
+                profile=args.profile,
+                host=get_preferred_local_host(vb_env),
+                mode="relay",
+                status="armed",
+                ttl_sec=args.ttl,
+            )
+            ok, detail = upsert_route(
+                profile=args.profile,
+                payload=hb_payload,
+                url_args=url_args,
+                vb_env=vb_env,
+                caller_principal=caller_principal,
+                timeout=REGISTRY_TIMEOUT_SECONDS,
+            )
+            if not ok:
+                print(f"RELAY_HEARTBEAT_WARN: {detail}", file=sys.stderr)
+        except Exception as exc:
+            print(f"RELAY_HEARTBEAT_WARN: {exc}", file=sys.stderr)
+
+    try:
+        state = _load_relay_state(args.state_file)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if state is None:
+        try:
+            head_cursor = capture_head_cursor(None, args.profile, url_args, vb_env) or ""
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        _atomic_write_json(args.state_file, {"cursor": head_cursor, "delivered": []})
+        print(
+            json.dumps(
+                {
+                    "status": "idle",
+                    "initialized": True,
+                    "cursor": head_cursor,
+                    "relay_handle": relay_handle,
+                    "deliveries": [],
+                }
+            )
+        )
+        return 0
+
+    state_cursor = state["cursor"]
+    delivered_set = set(state["delivered"])
+    now_ts = time.time()
+
+    try:
+        routes = _list_active_codex_desktop_routes(
+            args.profile,
+            url_args,
+            vb_env,
+            trusted_principals=trusted_principals,
+            now_ts=now_ts,
+        )
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    all_deliveries: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    hold_cursor = False
+    route_cursors: list[str] = []
+    state_hosted = _parse_hosted_cursor(state_cursor) if state_cursor else None
+
+    for route in routes:
+        target_handle = route["handle"]
+        target_profile = route["profile"]
+        target_info = route["target"]
+        watched_channels = target_info.get("channels") or ["*"]
+        cmd = [
+            "vb",
+            "read",
+            "--as",
+            args.profile,
+            *url_args,
+            f"--mentions=@{target_handle}",
+            "-n",
+            "50",
+            "--json",
+        ]
+        if state_cursor:
+            cmd.append(f"--after={state_cursor}")
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, env=vb_env, timeout=REGISTRY_TIMEOUT_SECONDS
+        )
+        if proc.returncode != 0:
+            hold_cursor = True
+            info = parse_vb_error(proc.stdout, proc.stderr)
+            print(
+                f"RELAY_READ_WARN: handle={target_handle} {info['message'] or proc.returncode}",
+                file=sys.stderr,
+            )
+            continue
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            hold_cursor = True
+            continue
+        resp_cursor = str(data.get("cursor") or "") if isinstance(data, dict) else ""
+        threads = data.get("threads") if isinstance(data, dict) else []
+        if not isinstance(threads, list):
+            threads = []
+        if len(threads) >= 50:
+            hold_cursor = True
+        if resp_cursor:
+            route_cursors.append(resp_cursor)
+
+        for item in threads:
+            if not isinstance(item, dict) or not isinstance(item.get("message"), dict):
+                continue
+            root = item["message"]
+            replies_count = int(item.get("replies") or 0)
+            candidates = [root]
+            if replies_count > 0 and root.get("id"):
+                t_cmd = [
+                    "vb",
+                    "read",
+                    "--as",
+                    args.profile,
+                    *url_args,
+                    "--json",
+                    "--",
+                    str(root["id"]),
+                ]
+                t_proc = subprocess.run(
+                    t_cmd,
+                    capture_output=True,
+                    text=True,
+                    env=vb_env,
+                    timeout=REGISTRY_TIMEOUT_SECONDS,
+                )
+                if t_proc.returncode != 0:
+                    hold_cursor = True
+                    continue
+                try:
+                    t_data = json.loads(t_proc.stdout)
+                except json.JSONDecodeError:
+                    hold_cursor = True
+                    continue
+                if isinstance(t_data, dict):
+                    candidates = []
+                    if isinstance(t_data.get("message"), dict):
+                        candidates.append(t_data["message"])
+                    for rep in t_data.get("replies") or []:
+                        if isinstance(rep, dict):
+                            candidates.append(rep)
+
+            for msg in candidates:
+                if msg.get("deleted") or msg.get("channel") == ROUTES_CHANNEL:
+                    continue
+                msg_id = str(msg.get("id") or "")
+                if not msg_id or not MSG_TARGET_RE.fullmatch(msg_id):
+                    continue
+                if state_cursor and msg_id.isdigit() and state_cursor.isdigit():
+                    if int(msg_id) <= int(state_cursor):
+                        continue
+                elif state_hosted is not None:
+                    created_epoch = parse_iso_utc(str(msg.get("createdAt") or ""))
+                    if created_epoch is not None and int(created_epoch * 1000) <= state_hosted[0]:
+                        continue
+                ch = str(msg.get("channel") or "general")
+                if "*" not in watched_channels and ch not in watched_channels:
+                    continue
+                labels = msg.get("labels") if isinstance(msg.get("labels"), dict) else {}
+                raw_expect = str(labels.get("expect") or "").strip().lower()
+                if raw_expect == "fyi":
+                    continue
+                author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
+                by = msg.get("by") if isinstance(msg.get("by"), dict) else {}
+                author_handle = str(author.get("handle") or "")
+                author_verified = author.get("verified") is True
+                by_principal = by.get("principal")
+                if (
+                    author_verified
+                    and by_principal in trusted_principals
+                    and author_handle.lower() == target_handle.lower()
+                ):
+                    continue
+                if (
+                    by_principal in trusted_principals
+                    and str(by.get("profile") or "").lower() == target_profile.lower()
+                ):
+                    continue
+                if not _message_mentions_route(
+                    msg,
+                    handle=target_handle,
+                    profile=target_profile,
+                    trusted_principals=trusted_principals,
+                ):
+                    continue
+                dedupe_key = f"{msg_id}:{target_handle.lower()}"
+                if dedupe_key in delivered_set or dedupe_key in seen_keys:
+                    continue
+                seen_keys.add(dedupe_key)
+                expect_val = (
+                    raw_expect
+                    if raw_expect in VALID_EXPECT
+                    else ("human" if not raw_expect else "unknown")
+                )
+                ref_val = str(labels.get("ref")) if labels.get("ref") else None
+                raw_from_prof = str(by.get("profile") or author.get("name") or "human")
+                try:
+                    safe_from_prof = validate_profile(raw_from_prof)
+                except ValueError:
+                    safe_from_prof = "human"
+                try:
+                    pointer = build_pointer(
+                        channel=ch,
+                        msg_id=msg_id,
+                        expect=expect_val,
+                        profile=safe_from_prof,
+                        ref=ref_val,
+                    )
+                except ValueError:
+                    continue
+                all_deliveries.append(
+                    {
+                        "msg_id": msg_id,
+                        "channel": ch,
+                        "target_handle": target_handle,
+                        "thread_id": target_info.get("codex_thread"),
+                        "host_id": target_info.get("codex_host_id") or "local",
+                        "expect": expect_val,
+                        "from_handle": sanitize_token(author_handle or safe_from_prof, 128),
+                        "pointer": pointer,
+                        "dedupe_key": dedupe_key,
+                    }
+                )
+
+    all_deliveries.sort(
+        key=lambda d: (0, int(d["msg_id"])) if d["msg_id"].isdigit() else (1, d["msg_id"])
+    )
+    truncated = len(all_deliveries) > args.max_deliveries
+    deliveries = all_deliveries[: args.max_deliveries]
+
+    # Advance cursor conservatively using the MIN watermark across all routes so no route is skipped.
+    out_cursor = state_cursor
+    if not hold_cursor and route_cursors:
+        min_cursor = route_cursors[0]
+        for cand in route_cursors[1:]:
+            if _cursor_is_newer(min_cursor, cand):
+                min_cursor = cand
+        if _cursor_is_newer(min_cursor, state_cursor):
+            out_cursor = min_cursor
+    if truncated:
+        dropped = all_deliveries[args.max_deliveries :]
+        if all(d["msg_id"].isdigit() for d in dropped) and (not state_cursor or state_cursor.isdigit()):
+            min_dropped = min(int(d["msg_id"]) for d in dropped)
+            floor_id = int(state_cursor) if state_cursor.isdigit() else 0
+            out_cursor = str(max(floor_id, min_dropped - 1)) if min_dropped > 1 else state_cursor
+        else:
+            out_cursor = state_cursor
+
+    if not deliveries:
+        _atomic_write_json(
+            args.state_file,
+            {"cursor": out_cursor, "delivered": state["delivered"]},
+        )
+        print(
+            json.dumps(
+                {
+                    "status": "idle",
+                    "cursor": out_cursor,
+                    "relay_handle": relay_handle,
+                    "deliveries": [],
+                }
+            )
+        )
+        return 0
+
+    print(
+        json.dumps(
+            {
+                "status": "pending",
+                "cursor": out_cursor,
+                "relay_handle": relay_handle,
+                "deliveries": deliveries,
+            }
+        )
+    )
+    return 0
+
+
+def cmd_relay_ack(args: argparse.Namespace) -> int:
+    try:
+        state = _load_relay_state(args.state_file)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if state is None:
+        state = {"cursor": "", "delivered": []}
+    delivered = list(state["delivered"])
+    existing = set(delivered)
+    for key in args.delivered or []:
+        cleaned = key.strip()
+        if ":" in cleaned:
+            mid, handle_part = cleaned.split(":", 1)
+            cleaned = f"{mid.strip()}:{handle_part.strip().lstrip('@').lower()}"
+        if cleaned and cleaned not in existing:
+            delivered.append(cleaned)
+            existing.add(cleaned)
+    delivered = delivered[-MAX_DELIVERED_HISTORY:]
+    cursor = state["cursor"]
+    if args.cursor is not None:
+        cand_cursor = str(args.cursor).strip()
+        if cand_cursor and (not cursor or _cursor_is_newer(cand_cursor, cursor)):
+            cursor = cand_cursor
+    _atomic_write_json(args.state_file, {"cursor": cursor, "delivered": delivered})
+    print(f"RELAY_ACK_OK cursor={cursor} delivered_count={len(delivered)}")
+    return 0
 
 
 def _terminate_child(proc: subprocess.Popen[str] | None) -> None:
@@ -1510,6 +2118,12 @@ def cmd_wait(args: argparse.Namespace) -> int:
     if args.forever and args.timeout is not None:
         print(
             "INVALID_FLAG_COMBO: use --chunk-timeout with --forever instead of --timeout.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.stream and not args.forever:
+        print(
+            "INVALID_FLAG_COMBO: --stream requires --forever.",
             file=sys.stderr,
         )
         return 2
@@ -1543,7 +2157,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
     caller_principal: str | None = None
     trusted_principals = get_trusted_principals(None, vb_env)
     last_hb = 0.0
-    hb_interval = min(chunk_timeout_sec, max(1, args.ttl // 2))
+    is_armed = False
+    hb_interval = max(1, min(chunk_timeout_sec, args.ttl // 2, args.ttl - chunk_timeout_sec))
 
     stop_sig: list[int] = []
     active_child: list[subprocess.Popen[str] | None] = [None]
@@ -1561,6 +2176,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
     prev_term = signal.signal(signal.SIGTERM, _on_signal)
 
     def _disarm() -> None:
+        nonlocal is_armed
         if args.forever and not args.no_register and self_handle and caller_principal:
             best_effort_upsert_wait_route(
                 profile=args.profile,
@@ -1573,11 +2189,12 @@ def cmd_wait(args: argparse.Namespace) -> int:
                 caller_principal=caller_principal,
                 timeout=2,
             )
+            is_armed = False
 
     def _arm_heartbeat() -> None:
-        nonlocal last_hb
+        nonlocal last_hb, is_armed
         if args.forever and not args.no_register and self_handle and caller_principal:
-            best_effort_upsert_wait_route(
+            ok = best_effort_upsert_wait_route(
                 profile=args.profile,
                 handle=self_handle,
                 channel=args.channel,
@@ -1588,7 +2205,9 @@ def cmd_wait(args: argparse.Namespace) -> int:
                 caller_principal=caller_principal,
                 timeout=3,
             )
-            last_hb = time.monotonic()
+            if ok:
+                last_hb = time.monotonic()
+                is_armed = True
 
     try:
         # Resolve self identity once for cross-principal @handle matching and route registration.
@@ -1749,6 +2368,29 @@ def cmd_wait(args: argparse.Namespace) -> int:
                 if not should_wake:
                     continue
 
+                if args.stream:
+                    try:
+                        if args.json:
+                            print(json.dumps(data, separators=(",", ":")), flush=True)
+                        else:
+                            msg_obj = event.get("message") if isinstance(event.get("message"), dict) else {}
+                            labels = msg_obj.get("labels") if isinstance(msg_obj.get("labels"), dict) else {}
+                            author = msg_obj.get("author") if isinstance(msg_obj.get("author"), dict) else {}
+                            summary = {
+                                "cursor": next_cursor,
+                                "id": str(msg_obj.get("id") or next_cursor),
+                                "channel": msg_obj.get("channel"),
+                                "from": author.get("handle"),
+                                "expect": labels.get("expect"),
+                                "ref": labels.get("ref"),
+                                "text": msg_obj.get("text"),
+                            }
+                            print(json.dumps(summary, separators=(",", ":")), flush=True)
+                    except BrokenPipeError:
+                        _disarm()
+                        return 0
+                    continue
+
                 _disarm()
                 print(json.dumps(data))
                 if not args.json and next_cursor:
@@ -1808,6 +2450,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
         return 128 + stop_sig[0] if stop_sig else 0
     finally:
         _terminate_child(active_child[0])
+        if is_armed:
+            _disarm()
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
 
@@ -1922,6 +2566,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode_grp = p_reg.add_mutually_exclusive_group(required=True)
     mode_grp.add_argument("--wake-zellij", default=None, help="Zellij session name.")
     mode_grp.add_argument("--wake-codex", default=None, help="Codex daemon thread ID.")
+    mode_grp.add_argument(
+        "--codex-desktop",
+        default=None,
+        help="Codex Desktop thread ID routed via Mac Automation relay.",
+    )
     mode_grp.add_argument("--wake-claude", default=None, help="Stopped Claude session ID.")
     mode_grp.add_argument("--wake-hermes", default=None, help="Hermes platform:target.")
     mode_grp.add_argument(
@@ -1929,6 +2578,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mode_grp.add_argument(
         "--disarm", action="store_true", help="Mark handle disarmed/closed in routes."
+    )
+    p_reg.add_argument(
+        "--codex-host-id",
+        default=None,
+        help="Codex Desktop hostId for --codex-desktop (default: local).",
     )
     p_reg.add_argument(
         "--wake-zellij-tab", default=None, help="Optional Zellij tab name."
@@ -2023,11 +2677,37 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit only the matched event JSON without NEXT_WAIT_CURSOR trailer.",
     )
     p_wait.add_argument(
+        "--stream",
+        action="store_true",
+        help="Keep waiting and emit one JSON line per actionable match (for Monitor tool; requires --forever).",
+    )
+    p_wait.add_argument(
         "--url",
         default=None,
         help="Board API URL override (defaults to $BOARD_URL / hosted config).",
     )
     p_wait.set_defaults(func=cmd_wait)
+
+    p_rp = sub.add_parser(
+        "relay-poll",
+        help="Poll Board for actionable mentions targeting armed codex_desktop routes and refresh relay heartbeat.",
+    )
+    p_rp.add_argument("--as", dest="profile", default=DEFAULT_RELAY_PROFILE, help="Relay Board profile.")
+    p_rp.add_argument("--state-file", required=True, help="Path to local JSON cursor/dedupe state file (0600).")
+    p_rp.add_argument("--ttl", type=int, default=DEFAULT_RELAY_TTL, help="Relay heartbeat TTL in seconds (default: 900).")
+    p_rp.add_argument("--max-deliveries", type=int, default=20, help="Max deliveries returned per poll (default: 20).")
+    p_rp.add_argument("--no-heartbeat", action="store_true", help="Skip updating relay heartbeat in routes.")
+    p_rp.add_argument("--url", default=None, help="Board API URL override.")
+    p_rp.set_defaults(func=cmd_relay_poll)
+
+    p_ra = sub.add_parser(
+        "relay-ack",
+        help="Persist delivered keys and cursor after codex_app.send_message_to_thread completes.",
+    )
+    p_ra.add_argument("--state-file", required=True, help="Path to local JSON cursor/dedupe state file.")
+    p_ra.add_argument("--cursor", default=None, help="Cursor to advance to after delivery.")
+    p_ra.add_argument("--delivered", action="append", default=[], help="Delivered dedupe_key (<msg_id>:<handle>), repeatable.")
+    p_ra.set_defaults(func=cmd_relay_ack)
 
     return parser
 

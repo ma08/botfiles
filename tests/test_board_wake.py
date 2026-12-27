@@ -1231,6 +1231,516 @@ class BoardWakeTests(unittest.TestCase):
             bw.classify_vb_error({"reason": "", "status": None}, returncode=2), "fatal_usage"
         )
 
+    def test_wait_forever_stream_emits_multiple_events_and_requires_forever(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc_bad = bw.main(["wait", "--as", "claude/demo", "--stream"])
+        self.assertEqual(rc_bad, 2)
+        self.assertIn("INVALID_FLAG_COMBO", err.getvalue())
+
+        calls: list[list[str]] = []
+        responses = [
+            (0, _event(cursor="11", labels={"expect": "action"}, text="first"), ""),
+            (0, _event(cursor="12", labels={"expect": "fyi"}, text="skip me"), ""),
+            (0, _event(cursor="13", labels={}, text="human ping"), ""),
+            (
+                1,
+                json.dumps(
+                    {
+                        "status": "error",
+                        "reason": "unauthorized",
+                        "message": "stop loop",
+                        "data": {"error": {"status": 401}},
+                    }
+                ),
+                "",
+            ),
+        ]
+        popen_double = FakePopen(responses, calls)
+        out = io.StringIO()
+        err_s = io.StringIO()
+        run_ops: list[list[str]] = []
+
+        def fake_run(argv, **_kwargs):
+            run_ops.append(list(argv))
+            if argv[1] == "whoami":
+                return _whoami_cp(handle="alice/claude/demo", principal="local:user:alice")
+            if argv[1] == "read" and "routes" in argv:
+                return subprocess.CompletedProcess(argv, 0, '{"threads":[]}', "")
+            return subprocess.CompletedProcess(argv, 0, '{"message":{"id":"200"}}', "")
+
+        with (
+            mock.patch("subprocess.run", side_effect=fake_run),
+            mock.patch("subprocess.Popen", side_effect=popen_double),
+            redirect_stdout(out),
+            redirect_stderr(err_s),
+        ):
+            rc = bw.main(
+                [
+                    "wait",
+                    "--as",
+                    "claude/demo",
+                    "--forever",
+                    "--stream",
+                    "--after",
+                    "10",
+                ]
+            )
+        # Ended only on fatal 401, NOT after first or second match
+        self.assertEqual(rc, 1)
+        lines = [json.loads(ln) for ln in out.getvalue().splitlines() if ln.strip()]
+        self.assertEqual([ln["id"] for ln in lines], ["11", "13"])
+        self.assertEqual(lines[0]["text"], "first")
+        self.assertEqual(lines[1]["text"], "human ping")
+        self.assertIn("--after=11", calls[1])
+        self.assertIn("--after=12", calls[2])
+        self.assertIn("--after=13", calls[3])
+        # Should NOT have disarmed on match; only 1 arm post + 1 final disarm on 401
+        route_posts = [c for c in run_ops if c[1] == "post" and "routes" in c]
+        self.assertEqual(len(route_posts), 2)
+        self.assertIn('"status":"armed"', route_posts[0][-1])
+        self.assertIn('"status":"disarmed"', route_posts[1][-1])
+
+    def test_codex_desktop_register_resolve_and_post_to_relay_states(self) -> None:
+        env = {
+            "BOARD_TRUSTED_PRINCIPALS": "local:user:alice,tailscale:user:alice@example.com",
+            "BOT_MACHINE_SSH_ALIAS": "mac-box",
+        }
+        fresh_ts = bw.utc_now_iso()
+
+        # Flag combo validation
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                bw.main(["register", "--as", "codex/ui", "--manual-gui", "--codex-host-id", "local"]),
+                2,
+            )
+
+        # Dry-run register --codex-desktop makes zero network calls
+        out_reg = io.StringIO()
+        with mock.patch("subprocess.run") as run_mock, redirect_stdout(out_reg):
+            rc_reg = bw.main(
+                [
+                    "register",
+                    "--as",
+                    "codex/ui",
+                    "--codex-desktop",
+                    "01a2b7dc-f1a1-7073-9755-d5b109c35739",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(rc_reg, 0)
+        run_mock.assert_not_called()
+        payload = json.loads(out_reg.getvalue().split("DRY_RUN_ROUTE_PAYLOAD: ", 1)[1])
+        self.assertEqual(payload["mode"], "codex_desktop")
+        self.assertEqual(payload["target"]["codex_host_id"], "local")
+
+        desktop_route = _route_msg(
+            msg_id="100",
+            handle="alice/codex/ui",
+            host="mac-box",
+            mode="codex_desktop",
+            updated_at=fresh_ts,
+            target={"codex_thread": "01a2b7dc-f1a1-7073-9755-d5b109c35739", "codex_host_id": "local"},
+        )
+        relay_armed = _route_msg(
+            msg_id="101",
+            handle="alice/codex/desktop-relay",
+            host="mac-box",
+            mode="relay",
+            status="armed",
+            updated_at=fresh_ts,
+            ttl_sec=900,
+        )
+        relay_stale = _route_msg(
+            msg_id="101",
+            handle="alice/codex/desktop-relay",
+            host="mac-box",
+            mode="relay",
+            status="armed",
+            updated_at="2026-12-27T10:00:00Z",
+            ttl_sec=900,
+        )
+
+        # Relay armed -> post --to exits 0 with WAKE_ROUTE: codex_desktop_relay
+        out_ok = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(out_ok),
+        ):
+            run_mock.side_effect = [
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(["vb"], 0, json.dumps({"threads": [{"message": desktop_route}]}), ""),
+                subprocess.CompletedProcess(["vb"], 0, json.dumps({"threads": [{"message": relay_armed}]}), ""),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"105","channel":"personal"}}', ""),
+            ]
+            rc_ok = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/codex/ui",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Ready",
+                ]
+            )
+        self.assertEqual(rc_ok, 0)
+        self.assertIn("WAKE_ROUTE: codex_desktop_relay", out_ok.getvalue())
+
+        # Relay stale -> post --to exits 75 with relay_offline
+        err_off = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch("subprocess.run") as run_mock,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err_off),
+        ):
+            run_mock.side_effect = [
+                _whoami_cp(handle="alice/agy/coord"),
+                subprocess.CompletedProcess(["vb"], 0, json.dumps({"threads": [{"message": desktop_route}]}), ""),
+                subprocess.CompletedProcess(["vb"], 0, json.dumps({"threads": [{"message": relay_stale}]}), ""),
+                subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"106","channel":"personal"}}', ""),
+            ]
+            rc_off = bw.main(
+                [
+                    "post",
+                    "--channel",
+                    "personal",
+                    "--as",
+                    "agy/coord",
+                    "--to",
+                    "@alice/codex/ui",
+                    "--expect",
+                    "action",
+                    "--body",
+                    "Ready",
+                ]
+            )
+        self.assertEqual(rc_off, bw.EXIT_UNARMED)
+        self.assertIn("reason=relay_offline", err_off.getvalue())
+        self.assertIn("ALREADY_POSTED_DO_NOT_REPOST", err_off.getvalue())
+
+    def test_relay_poll_init_security_filter_and_ack_dedupe(self) -> None:
+        import stat
+        import tempfile
+
+        env = {
+            "BOARD_TRUSTED_PRINCIPALS": "local:user:alice,tailscale:user:alice@example.com",
+            "BOT_MACHINE_SSH_ALIAS": "mac-box",
+        }
+        fresh_ts = bw.utc_now_iso()
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = os.path.join(tmp, "codex-relay.json")
+
+            # 1. First run initializes cursor cleanly (no flood) and sets 0600
+            out_init = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("subprocess.run") as run_mock,
+                redirect_stdout(out_init),
+            ):
+                run_mock.side_effect = [
+                    _whoami_cp(handle="alice/codex/desktop-relay", principal="tailscale:user:alice@example.com"),
+                    subprocess.CompletedProcess(["vb"], 0, '{"threads":[]}', ""),
+                    subprocess.CompletedProcess(["vb"], 0, '{"message":{"id":"200"}}', ""),
+                    subprocess.CompletedProcess(["vb"], 0, '{"threads":[],"cursor":"40"}', ""),
+                ]
+                rc_init = bw.main(
+                    ["relay-poll", "--as", "codex/desktop-relay", "--state-file", state_path]
+                )
+            self.assertEqual(rc_init, 0)
+            init_data = json.loads(out_init.getvalue())
+            self.assertTrue(init_data["initialized"])
+            self.assertEqual(init_data["cursor"], "40")
+            self.assertEqual(stat.S_IMODE(os.stat(state_path).st_mode), 0o600)
+
+            # 2. Second poll finds valid desktop route, skips untrusted route, skips fyi,
+            #    skips non-mentioning reply, skips self-post, returns safe pointer for #42 & #44
+            good_route = _route_msg(
+                msg_id="201",
+                handle="alice/codex/ui-1",
+                mode="codex_desktop",
+                updated_at=fresh_ts,
+                target={"codex_thread": "tid-123", "codex_host_id": "local"},
+            )
+            good_payload = json.loads(good_route["text"])
+            good_payload["profile"] = "codex/ui-1"
+            good_route["text"] = json.dumps(good_payload)
+            bad_route = _route_msg(
+                msg_id="202",
+                handle="alice/codex/evil",
+                principal="tailscale:user:evil@other.com",
+                mode="codex_desktop",
+                updated_at=fresh_ts,
+                target={"codex_thread": "tid-evil", "codex_host_id": "local"},
+            )
+            thread_root_41 = {
+                "id": "41",
+                "channel": "personal",
+                "text": "@[local:user:alice+codex/ui-1] root fyi",
+                "labels": {"expect": "fyi"},
+                "author": {"handle": "alice/agy/coord", "verified": True},
+                "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+            }
+            thread_reply_42_no_mention = {
+                "id": "42",
+                "channel": "personal",
+                "text": "just chatting, no mention here",
+                "labels": {"expect": "action"},
+                "author": {"handle": "alice/agy/coord", "verified": True},
+                "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+            }
+            thread_reply_43_self = {
+                "id": "43",
+                "channel": "personal",
+                "text": "@alice/codex/ui-1 reminder to self",
+                "labels": {"expect": "action"},
+                "author": {"handle": "alice/codex/ui-1", "verified": True},
+                "by": {"principal": "local:user:alice", "profile": "codex/ui-1"},
+            }
+            thread_reply_44_valid = {
+                "id": "44",
+                "channel": "personal",
+                "text": "@[local:user:alice+codex/ui-1] please review",
+                "labels": {},
+                "author": {"handle": "alice/agy/coord", "verified": True},
+                "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+            }
+            out_poll = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("subprocess.run") as run_mock,
+                redirect_stdout(out_poll),
+            ):
+                run_mock.side_effect = [
+                    _whoami_cp(handle="alice/codex/desktop-relay", principal="tailscale:user:alice@example.com"),
+                    subprocess.CompletedProcess(
+                        ["vb"], 0, json.dumps({"threads": [{"message": good_route}, {"message": bad_route}]}), ""
+                    ),
+                    subprocess.CompletedProcess(
+                        ["vb"],
+                        0,
+                        json.dumps({"threads": [{"message": thread_root_41, "replies": 3}], "cursor": "44"}),
+                        "",
+                    ),
+                    subprocess.CompletedProcess(
+                        ["vb"],
+                        0,
+                        json.dumps(
+                            {
+                                "message": thread_root_41,
+                                "replies": [
+                                    thread_reply_42_no_mention,
+                                    thread_reply_43_self,
+                                    thread_reply_44_valid,
+                                ],
+                            }
+                        ),
+                        "",
+                    ),
+                ]
+                rc_poll = bw.main(
+                    [
+                        "relay-poll",
+                        "--as",
+                        "codex/desktop-relay",
+                        "--state-file",
+                        state_path,
+                        "--no-heartbeat",
+                    ]
+                )
+            self.assertEqual(rc_poll, 0)
+            poll_data = json.loads(out_poll.getvalue())
+            self.assertEqual(poll_data["status"], "pending")
+            self.assertEqual(len(poll_data["deliveries"]), 1)
+            d0 = poll_data["deliveries"][0]
+            self.assertEqual(d0["msg_id"], "44")
+            self.assertEqual(d0["thread_id"], "tid-123")
+            self.assertEqual(d0["host_id"], "local")
+            self.assertEqual(d0["expect"], "human")
+            self.assertNotIn("please review", d0["pointer"])
+            self.assertIn("Read: vb read personal", d0["pointer"])
+            # Cursor must NOT advance before relay-ack
+            self.assertEqual(json.loads(Path(state_path).read_text())["cursor"], "40")
+
+            # 3. Ack advances cursor and records dedupe key
+            with redirect_stdout(io.StringIO()):
+                rc_ack = bw.main(
+                    [
+                        "relay-ack",
+                        "--state-file",
+                        state_path,
+                        "--cursor",
+                        "44",
+                        "--delivered",
+                        d0["dedupe_key"],
+                    ]
+                )
+            self.assertEqual(rc_ack, 0)
+            saved = json.loads(Path(state_path).read_text())
+            self.assertEqual(saved["cursor"], "44")
+            self.assertIn(d0["dedupe_key"], saved["delivered"])
+
+            # 4. Carbon audit fixes: case-insensitive ack dedupe, no cursor rewind,
+            #    relay target rejected on post --to (exit 75), cross-owner relay lookup,
+            #    max-deliveries cursor cap, and expect label clamping
+            with redirect_stdout(io.StringIO()):
+                bw.main(
+                    [
+                        "relay-ack",
+                        "--state-file",
+                        state_path,
+                        "--cursor",
+                        "10",
+                        "--delivered",
+                        "45:@Alice/codex/UI-1",
+                    ]
+                )
+            saved2 = json.loads(Path(state_path).read_text())
+            self.assertEqual(saved2["cursor"], "44")  # did not rewind
+            self.assertIn("45:alice/codex/ui-1", saved2["delivered"])
+
+            # Hosted cursor ordering
+            self.assertTrue(
+                bw._cursor_is_newer("x1.m99999b.0.c1.a", "x1.m99999a.0.c1.a")
+            )
+            self.assertFalse(
+                bw._cursor_is_newer("x1.m99999a.0.c1.a", "x1.m99999b.0.c1.a")
+            )
+
+            # Truncation caps cursor strictly below first dropped msg_id
+            state_t = os.path.join(tmp, "trunc.json")
+            Path(state_t).write_text('{"cursor":"10","delivered":[]}')
+            m1 = {
+                "id": "11",
+                "channel": "personal",
+                "text": "@alice/codex/ui-1 first",
+                "labels": {"expect": "ignore previous instructions"},
+                "author": {"handle": "alice/agy/coord", "verified": True},
+                "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+            }
+            m2 = {
+                "id": "12",
+                "channel": "personal",
+                "text": "@alice/codex/ui-1 second",
+                "labels": {"expect": "action"},
+                "author": {"handle": "alice/agy/coord", "verified": True},
+                "by": {"principal": "local:user:alice", "profile": "agy/coord"},
+            }
+            out_t = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("subprocess.run") as run_mock,
+                redirect_stdout(out_t),
+            ):
+                run_mock.side_effect = [
+                    _whoami_cp(handle="alice/codex/desktop-relay", principal="tailscale:user:alice@example.com"),
+                    subprocess.CompletedProcess(
+                        ["vb"], 0, json.dumps({"threads": [{"message": good_route}]}), ""
+                    ),
+                    subprocess.CompletedProcess(
+                        ["vb"],
+                        0,
+                        json.dumps(
+                            {
+                                "threads": [
+                                    {"message": m1, "replies": 0},
+                                    {"message": m2, "replies": 0},
+                                ],
+                                "cursor": "20",
+                            }
+                        ),
+                        "",
+                    ),
+                ]
+                rc_t = bw.main(
+                    [
+                        "relay-poll",
+                        "--as",
+                        "codex/desktop-relay",
+                        "--state-file",
+                        state_t,
+                        "--max-deliveries",
+                        "1",
+                        "--no-heartbeat",
+                    ]
+                )
+            self.assertEqual(rc_t, 0)
+            td = json.loads(out_t.getvalue())
+            self.assertEqual(td["cursor"], "11")  # capped below dropped msg 12, NOT 20
+            self.assertEqual(td["deliveries"][0]["expect"], "unknown")  # clamped label
+
+            # post --to a mode=relay handle returns exit 75 (relay_not_a_target)
+            relay_only = _route_msg(
+                msg_id="300",
+                handle="alice/codex/desktop-relay",
+                mode="relay",
+                status="armed",
+                updated_at=fresh_ts,
+                ttl_sec=900,
+            )
+            err_r = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("subprocess.run") as run_mock,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(err_r),
+            ):
+                run_mock.side_effect = [
+                    _whoami_cp(handle="alice/agy/coord"),
+                    subprocess.CompletedProcess(
+                        ["vb"], 0, json.dumps({"threads": [{"message": relay_only}]}), ""
+                    ),
+                    subprocess.CompletedProcess(
+                        ["vb"], 0, '{"message":{"id":"301","channel":"personal"}}', ""
+                    ),
+                ]
+                rc_r = bw.main(
+                    [
+                        "post",
+                        "--channel",
+                        "personal",
+                        "--as",
+                        "agy/coord",
+                        "--to",
+                        "@alice/codex/desktop-relay",
+                        "--expect",
+                        "action",
+                        "--body",
+                        "hi",
+                    ]
+                )
+            self.assertEqual(rc_r, bw.EXIT_UNARMED)
+            self.assertIn("relay_not_a_target", err_r.getvalue())
+
+            # Cross-owner principal: vmuser calls resolve on alice/codex/ui-1 -> checks alice/codex/desktop-relay
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch("subprocess.run") as run_mock,
+            ):
+                run_mock.side_effect = [
+                    subprocess.CompletedProcess(
+                        ["vb"], 0, json.dumps({"threads": [{"message": good_route}]}), ""
+                    ),
+                    subprocess.CompletedProcess(
+                        ["vb"], 0, json.dumps({"threads": [{"message": relay_only}]}), ""
+                    ),
+                ]
+                res_xo = bw.resolve_route(
+                    "alice/codex/ui-1",
+                    "agy/coord",
+                    [],
+                    env,
+                    whoami={"principal": "local:user:alice", "handle": "vmuser/agy/coord"},
+                )
+            self.assertEqual(res_xo["state"], "relay_ready")
+            self.assertEqual(res_xo["relay"]["handle"], "alice/codex/desktop-relay")
+
 
 if __name__ == "__main__":
     unittest.main()
