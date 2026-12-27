@@ -576,9 +576,11 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
     history_path = Path.home() / ".claude" / "history.jsonl"
     cwd_resolved = Path(project_root).expanduser().resolve() if project_root else Path.cwd().resolve()
     inferred_root = infer_project_root_from_path(cwd_resolved)
-    candidate_roots = [str(cwd_resolved)]
-    if inferred_root and str(inferred_root.resolve()) not in candidate_roots:
-        candidate_roots.insert(0, str(inferred_root.resolve()))
+    # Check the exact working directory first (for subdirectory Claude launches),
+    # then fall back to the enclosing project root (when a shell cd'd into a subdir).
+    ordered_roots = [str(cwd_resolved)]
+    if inferred_root and str(inferred_root.resolve()) not in ordered_roots:
+        ordered_roots.append(str(inferred_root.resolve()))
 
     if history_path.is_file():
         try:
@@ -586,22 +588,23 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
         except OSError:
             lines = []
 
-        for line in reversed(lines):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            try:
-                entry = json.loads(stripped)
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if entry.get("project") not in candidate_roots:
-                continue
-            session_id = (entry.get("sessionId") or "").strip()
-            if session_id:
-                return session_id
+        for target_root in ordered_roots:
+            for line in reversed(lines):
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    entry = json.loads(stripped)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if entry.get("project") != target_root:
+                    continue
+                session_id = (entry.get("sessionId") or "").strip()
+                if session_id:
+                    return session_id
 
     # Secondary fallback: newest per-session JSONL under ~/.claude/projects/<encoded>/.
-    for root in candidate_roots:
+    for root in ordered_roots:
         encoded = _encode_claude_project_dir(root)
         project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
         if not project_sessions_dir.is_dir():

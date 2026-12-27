@@ -143,11 +143,27 @@ class AntigravityTaskStatusTests(unittest.TestCase):
             )
 
             with patch.object(Path, "home", return_value=fake_home):
+                # When Claude was launched at repo root and a command runs in subdir, fall back to repo root
                 resolved = task_status_common.resolve_agent_session_id(
                     {"CLAUDECODE": "1"},
                     project_root=str((invoking_repo / "subdir").resolve()),
                 )
-            self.assertEqual(resolved, "active-invoking-session")
+                self.assertEqual(resolved, "active-invoking-session")
+
+                # When Claude was launched directly in subdir, prefer the exact subdir session over a newer root entry
+                subdir_entries = [
+                    {"project": str((invoking_repo / "subdir").resolve()), "sessionId": "exact-subdir-session"},
+                    {"project": str(invoking_repo.resolve()), "sessionId": "newer-root-session"},
+                ]
+                (claude_dir / "history.jsonl").write_text(
+                    "\n".join(json.dumps(row) for row in subdir_entries) + "\n",
+                    encoding="utf-8",
+                )
+                resolved_sub = task_status_common.resolve_agent_session_id(
+                    {"CLAUDECODE": "1"},
+                    project_root=str((invoking_repo / "subdir").resolve()),
+                )
+                self.assertEqual(resolved_sub, "exact-subdir-session")
 
     def test_resolve_antigravity_transcript_path_from_app_data_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
