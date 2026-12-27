@@ -344,7 +344,12 @@ def resolve_agent_name(
         return "antigravity"
     if source.get("CODEX_THREAD_ID", "").strip() or source.get("CODEX_SESSION_ID", "").strip():
         return "codex"
-    if source.get("CLAUDE_CODE_SESSION_ID", "").strip() or source.get("CLAUDE_SESSION_ID", "").strip():
+    if (
+        source.get("CLAUDE_CODE_SESSION_ID", "").strip()
+        or source.get("CLAUDE_SESSION_ID", "").strip()
+        or parse_bool(source.get("CLAUDECODE"), default=False)
+        or source.get("CLAUDE_CODE_ENTRYPOINT", "").strip()
+    ):
         return "claude"
     if (
         source.get("HERMES_SESSION_ID", "").strip()
@@ -443,8 +448,12 @@ def resolve_agent_session_id(
         if resolved and resolved != "none":
             return resolved
     # Claude Code doesn't export a session ID env var, so fall back to
-    # the most recent history.jsonl entry for the project.
-    if source.get("CLAUDECODE", "").strip() in TRUE_VALUES:
+    # the most recent history.jsonl or per-project session JSONL entry.
+    if (
+        parse_bool(source.get("CLAUDECODE"), default=False)
+        or bool(source.get("CLAUDE_CODE_ENTRYPOINT", "").strip())
+        or resolve_agent_name(source, default_agent="unknown") == "claude"
+    ):
         resolved = _resolve_claude_session_from_history(project_root)
         if resolved and resolved != "none":
             return resolved
@@ -588,6 +597,25 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
         session_id = (entry.get("sessionId") or "").strip()
         if session_id:
             return session_id
+
+    # Secondary fallback: newest per-session JSONL under ~/.claude/projects/<encoded>/.
+    encoded = _encode_claude_project_dir(root)
+    project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
+    if project_sessions_dir.is_dir():
+        try:
+            candidates = sorted(
+                (
+                    path
+                    for path in project_sessions_dir.glob("*.jsonl")
+                    if path.is_file() and not path.stem.startswith("agent-")
+                ),
+                key=lambda item: item.stat().st_mtime_ns,
+                reverse=True,
+            )
+            if candidates:
+                return candidates[0].stem
+        except OSError:
+            pass
 
     return "none"
 
@@ -2354,14 +2382,22 @@ def read_task_metadata(status_file: Path | None) -> dict[str, str]:
     return parse_bullet_metadata(block)
 
 
-def resolve_task_status_root(project_root: Path, *, caller_path: Path | None = None) -> Path:
-    filenames = ("AGENTS.md", "CLAUDE.md")
-    if caller_path:
-        inferred = infer_agent_from_script(caller_path)
-        if inferred == "claude":
-            filenames = ("CLAUDE.md", "AGENTS.md")
-        elif inferred == "codex":
-            filenames = ("AGENTS.md", "CLAUDE.md")
+def resolve_task_status_root(
+    project_root: Path,
+    *,
+    caller_path: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> Path:
+    default_agent = infer_agent_from_script(caller_path) if caller_path else "unknown"
+    effective_env = merged_env_with_botfiles_defaults(
+        dict(os.environ) if env is None else env,
+        caller_path=caller_path,
+    )
+    active_agent = resolve_agent_name(effective_env, default_agent=default_agent)
+    if active_agent == "claude":
+        filenames = ("CLAUDE.md", "AGENTS.md")
+    else:
+        filenames = ("AGENTS.md", "CLAUDE.md")
 
     for filename in filenames:
         path = project_root / filename

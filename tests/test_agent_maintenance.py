@@ -312,6 +312,78 @@ class AgentMaintenanceTests(unittest.TestCase):
         self.assertNotIn(private_path, payload)
         self.assertIn("evt:", payload)
 
+    def test_output_write_preserves_existing_parent_dir_permissions(self) -> None:
+        shared_dir = self.root / "shared-dir"
+        shared_dir.mkdir(mode=0o755)
+        os.chmod(shared_dir, 0o755)
+        event = self.event()
+        log_path = self.root / "state" / "papercuts.jsonl"
+        MODULE.append_event(log_path, event)
+
+        report_out = shared_dir / "review.md"
+        args = type("Args", (), {"input": [str(log_path)], "output": str(report_out), "limit": 10})()
+        self.assertEqual(MODULE.command_report(args), 0)
+        self.assertEqual(os.stat(shared_dir).st_mode & 0o777, 0o755)
+        self.assertEqual(os.stat(report_out).st_mode & 0o777, 0o600)
+
+    def test_commit_cursor_advances_only_to_reviewed_snapshot_offsets(self) -> None:
+        sessions = self.root / "sessions"
+        sessions.mkdir()
+        transcript = sessions / "codex-live.jsonl"
+        transcript.write_text(
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count", "index": 0}}) + "\n"
+        )
+        findings_path = self.root / "findings.json"
+        state_dir = self.root / "state"
+
+        collect_args = type(
+            "Args",
+            (),
+            {
+                "harness": "codex",
+                "transcript_root": [str(sessions)],
+                "lookback_days": 14,
+                "deep_review_limit": 10,
+                "max_files": 50,
+                "cursor_key": "codex-local",
+                "state_root": str(state_dir),
+                "output": str(findings_path),
+                "commit_cursor": False,
+            },
+        )()
+        self.assertEqual(MODULE.command_collect(collect_args), 0)
+
+        # Simulate a new error arriving in the live transcript while the human reviews findings.json.
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {"type": "function_call_output", "output": "Error: arrived during review"},
+                    }
+                )
+                + "\n"
+            )
+
+        commit_args = type(
+            "Args",
+            (),
+            {
+                "cursor_key": "codex-local",
+                "input": str(findings_path),
+                "state_root": str(state_dir),
+            },
+        )()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(MODULE.command_commit_cursor(commit_args), 0)
+
+        next_findings_path = self.root / "findings-next.json"
+        collect_args.output = str(next_findings_path)
+        self.assertEqual(MODULE.command_collect(collect_args), 0)
+        next_payload = json.loads(next_findings_path.read_text(encoding="utf-8"))
+        self.assertEqual(next_payload["aggregate"]["records"], 1)
+        self.assertEqual(next_payload["aggregate"]["error_signals"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

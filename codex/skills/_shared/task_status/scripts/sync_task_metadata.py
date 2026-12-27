@@ -152,11 +152,14 @@ def main() -> int:
     machine = args.machine or resolve_machine_name(env)
     default_agent = infer_agent_from_script(Path(__file__))
     coding_agent = args.coding_agent or resolve_agent_name(env, default_agent=default_agent)
-    agent_session_id = args.agent_session_id or resolve_agent_session_id(env)
-    zellij_session = args.zellij_session or resolve_zellij_session(env)
-    zellij_link = args.zellij_link or build_zellij_link(zellij_session, env)
     project_root = infer_project_root_from_path(status_file)
     project_root_str = str(project_root) if project_root else TRACKER_KIND_NONE
+    agent_session_id = args.agent_session_id or resolve_agent_session_id(
+        env,
+        project_root=project_root_str if project_root else None,
+    )
+    zellij_session = args.zellij_session or resolve_zellij_session(env)
+    zellij_link = args.zellij_link or build_zellij_link(zellij_session, env)
     task_folder = str(status_file.parent.resolve())
     task_status_path = str(status_file.resolve())
     transcript_path = resolve_transcript_path(

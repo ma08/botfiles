@@ -74,9 +74,9 @@ When the user asks for an Oracle-reviewed `/goal` plan, keep the same compact fo
 
 - Route via `oracle` directly on `research-gpu-01` and via `oracle-vm` on non-GPU hosts (`sourya-mac`, `research-cpu-01`), passing only literal regular text/source files (`--file "<focused paths>"`, never `.env`, secrets, private keys, directories, or globs):
   ```bash
-  oracle-vm --engine browser --model gpt-6-pro --browser-thinking-time pro --browser-model-strategy select --browser-inline-files -p "<review prompt>" --file "<focused paths>"
+  oracle-vm --browser-inline-files -p "<review prompt>" --file "<focused paths>"
   ```
-  (Use `oracle` instead of `oracle-vm` when running on `research-gpu-01`.)
+  (The wrapper expands the default `GPT-6 Astra + Pro` browser route and Chrome endpoint/profile automatically; use `oracle` instead of `oracle-vm` when running on `research-gpu-01`.)
 - Wait up to 60 minutes for Pro reasoning. If the polling shell disconnects, harvest from the live session (`oracle-vm session <slug> --harvest` or `oracle session <slug> --harvest` on GPU) before assuming failure. Never silently downgrade from `GPT-6 Astra + Pro` or switch to paid API runs without explicit human consent.
 - Save Oracle prompts, responses, and logs under `task-progress-artifacts/scratchpad/`, implement must-fix items, rerun local checks, and repeat Oracle review until no material changes remain (or rejected optional suggestions carry a short written rationale).
 - Require `"Final Oracle GPT-6 Astra Pro review has no material changes"` in `Done when:`.

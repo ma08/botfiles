@@ -23,7 +23,15 @@ agent-maintenance collect \
 
 For Antigravity conversations, pass `~/.gemini/antigravity/brain` as `--transcript-root` with `--harness antigravity`.
 
-Use `--commit-cursor` only after the complete source run and its output are accepted. Partial or failed runs must preserve the prior cursor. Cross-machine calls may return only sanitized structured findings, aggregate metrics, and opaque source pointers.
+After reviewing and accepting a collected packet, advance the cursor to the exact byte offsets recorded in that accepted packet (never rerun `collect --commit-cursor`, which would rescan live transcripts and skip records appended during review):
+
+```bash
+agent-maintenance commit-cursor \
+  --cursor-key codex-local \
+  --input "<private-sanitized-findings.json>"
+```
+
+Partial or failed collections are refused by `commit-cursor` so the prior cursor is preserved. Pass `--commit-cursor` directly to `collect` only when no post-collection review gate separates scanning from cursor advancement. Cross-machine calls may return only sanitized structured findings, aggregate metrics, and opaque source pointers.
 
 ## Inventory provenance
 

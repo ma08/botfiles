@@ -32,7 +32,7 @@ These are user-level instructions for the Codex agent shared across all projects
 - Never send an email, chat or DM, text, portal comment, GitHub or Linear comment, social post, or any other message to a person on the first attempt, even when the request says "send", "reply", or "post".
 - First prepare the draft and show it for review: the exact text, recipients (To/Cc/Bcc or channel/thread), sender identity, subject, and every attachment by file name. Save it as an unsent draft where the tool supports that (for example a Gmail draft via `gws-gmail-draft`), otherwise show it in chat.
 - Send only after the human explicitly approves that specific draft. Any change to the text, recipients, or attachments needs a fresh review before sending.
-- This covers messages written on the human's behalf to other people. Agent-to-agent cross-session delivery keeps its own preview-first rules.
+- This covers messages written on the human's behalf or addressed to other people (including external collaborators, portals, social feeds, and shared GitHub or Linear threads). Agent-to-agent cross-session delivery keeps its own preview-first rules, and automated owner self-notifications sent only to the developer's preconfigured `NOTIFY_PHONE_NUMBER` via turn hooks or `message-developer` while unattended are exempt.
 
 ## Google Workspace Defaults
 

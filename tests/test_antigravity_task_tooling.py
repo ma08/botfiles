@@ -83,6 +83,43 @@ class AntigravityTaskStatusTests(unittest.TestCase):
             task_status_common.resolve_agent_session_id(nested_codex_env), "codex-456"
         )
 
+    def test_stock_claude_code_env_overrides_codex_script_path_and_root_order(self) -> None:
+        codex_caller = (
+            BOTFILES_ROOT
+            / "codex"
+            / "skills"
+            / "_shared"
+            / "task_status"
+            / "scripts"
+            / "resolve_task_context.py"
+        )
+        stock_claude_env = {"CLAUDECODE": "1"}
+        self.assertEqual(
+            task_status_common.resolve_agent_name(
+                stock_claude_env,
+                default_agent=task_status_common.infer_agent_from_script(codex_caller),
+            ),
+            "claude",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            (proj / "AGENTS.md").write_text("task-status-root: codex/daily\n", encoding="utf-8")
+            (proj / "CLAUDE.md").write_text("task-status-root: claude/daily\n", encoding="utf-8")
+
+            claude_root = task_status_common.resolve_task_status_root(
+                proj,
+                caller_path=codex_caller,
+                env=stock_claude_env,
+            )
+            self.assertEqual(claude_root, (proj / "claude" / "daily").resolve())
+
+            codex_root = task_status_common.resolve_task_status_root(
+                proj,
+                caller_path=codex_caller,
+                env={"CODEX_THREAD_ID": "thread-1"},
+            )
+            self.assertEqual(codex_root, (proj / "codex" / "daily").resolve())
+
     def test_resolve_antigravity_transcript_path_from_app_data_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp) / "ag-data"

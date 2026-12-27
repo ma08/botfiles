@@ -5,7 +5,12 @@ description: Send contextual WhatsApp messages to the developer during monitorin
 
 # Message Developer Skill
 
-Send proactive WhatsApp notifications to the developer from Codex, Claude Code, or Antigravity when they may be away from the terminal, especially during long-running autonomous work.
+Send proactive WhatsApp self-notifications to the developer's own preconfigured `NOTIFY_PHONE_NUMBER` (`~/pro/botfiles/secrets/local/claude-hooks.rc`) from Codex, Claude Code, or Antigravity when the developer is away from the terminal during long-running autonomous work.
+
+## Scope and Outbound-Draft Boundary
+
+- This helper sends strictly to the developer's own configured `NOTIFY_PHONE_NUMBER` (the same owner self-notification channel used by automatic turn-complete and question hooks). It never accepts an external recipient, phone number, email, or shared thread target.
+- Messages written on the human's behalf or addressed to any other person, collaborator, portal, social feed, or shared GitHub/Linear thread remain strictly governed by `Outbound Messages: Draft First` and must never be sent without explicit draft approval in chat.
 
 ## When to Use
 
@@ -34,8 +39,8 @@ From any harness (Codex, Claude Code, or Antigravity), prefer the shared sender 
 # With a category/title
 ~/pro/botfiles/codex/hooks/run-codex-send.sh --title "BLOCKER" "Need AWS prod role to continue deploy validation."
 
-# Ask a question with explicit options
-~/pro/botfiles/codex/hooks/run-codex-send.sh --title "QUESTION" "Run DB migration now? Reply 1) run now 2) dry-run first"
+# Notify about an unattended decision blocker (ask in the active harness chat first!)
+~/pro/botfiles/codex/hooks/run-codex-send.sh --title "QUESTION" "ZON-493 blocked on migration choice; options posted in chat."
 
 # Pipe from stdin
 echo "Integration tests failed on macOS only; Linux is green." | \
@@ -48,13 +53,13 @@ Inside Claude Code, the symlinked hook entrypoint accepts the same flags:
 cd ~/.claude/hooks && uv run python send.py --title "Monitoring Complete" "Ralph finished 12/12 tasks, all tiers passed"
 ```
 
-## Question Pattern
+## Unattended Decision Blocker Pattern
 
-When you need developer input during autonomous work:
+When autonomous work hits a decision that requires developer input:
 
-1. Send a concise message with task context and 2 to 3 explicit options.
-2. Continue only with safe, reversible work while waiting.
-3. Also ask in the active harness chat (using `ask_question`, `request_user_input`, or `AskUserQuestion` when available) before taking high-risk actions.
+1. **Ask in the active harness chat first** using `ask_question`, `request_user_input`, or `AskUserQuestion` (or plain chat when no interactive widget exists). In interactive sessions, the harness hook automatically notifies the developer, so do not send a duplicate manual WhatsApp ping.
+2. Only during an **unattended background/autonomous run** where the developer is away and no automatic question hook fired, send one concise owner self-notification to `NOTIFY_PHONE_NUMBER` summarizing the blocker and pointing back to the chat/task.
+3. Continue only with safe, reversible work while waiting. Never treat an unanswered WhatsApp ping as approval for a high-risk action or external outbound message.
 4. Record the pending question and outcome in `status.md`.
 
 ## Message Guidelines

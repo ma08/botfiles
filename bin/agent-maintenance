@@ -68,8 +68,23 @@ def ensure_private_dir(path: Path) -> None:
     os.chmod(path, 0o700)
 
 
-def atomic_private_write(path: Path, data: str) -> None:
-    ensure_private_dir(path.parent)
+def ensure_output_parent_dir(path: Path) -> None:
+    resolved = path.resolve()
+    missing: list[Path] = []
+    current = resolved
+    while not current.exists() and current != current.parent:
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True, mode=0o700)
+        os.chmod(directory, 0o700)
+
+
+def _atomic_write_file(path: Path, data: str, *, force_private_parent: bool) -> None:
+    if force_private_parent:
+        ensure_private_dir(path.parent)
+    else:
+        ensure_output_parent_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         os.fchmod(fd, 0o600)
@@ -82,6 +97,14 @@ def atomic_private_write(path: Path, data: str) -> None:
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp_name)
+
+
+def atomic_private_write(path: Path, data: str) -> None:
+    _atomic_write_file(path, data, force_private_parent=True)
+
+
+def atomic_output_write(path: Path, data: str) -> None:
+    _atomic_write_file(path, data, force_private_parent=False)
 
 
 def redact(value: str) -> tuple[str, list[str]]:
@@ -496,11 +519,15 @@ def command_collect(args: argparse.Namespace) -> int:
         },
         "partial": bool(failures),
         "failures": failures,
+        "cursor_snapshot": {
+            "schema_version": SCHEMA_VERSION,
+            "files": next_files,
+        },
         "privacy": {"raw_transcript_included": False, "raw_paths_included": False},
     }
     encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     if args.output:
-        atomic_private_write(Path(args.output).expanduser(), encoded)
+        atomic_output_write(Path(args.output).expanduser(), encoded)
     else:
         print(encoded, end="")
     if args.commit_cursor and not failures:
@@ -512,6 +539,46 @@ def command_collect(args: argparse.Namespace) -> int:
         }
         atomic_private_write(cursor_path, json.dumps(next_cursor, indent=2, sort_keys=True) + "\n")
     return 2 if failures else 0
+
+
+def command_commit_cursor(args: argparse.Namespace) -> int:
+    collection_path = Path(args.input).expanduser()
+    payload = json.loads(collection_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("invalid collection payload")
+    if payload.get("partial") or payload.get("failures"):
+        raise ValueError("refusing to commit cursor from a partial or failed collection")
+    snapshot = payload.get("cursor_snapshot")
+    if (
+        not isinstance(snapshot, dict)
+        or snapshot.get("schema_version") != SCHEMA_VERSION
+        or not isinstance(snapshot.get("files"), dict)
+    ):
+        raise ValueError("collection payload lacks a valid cursor_snapshot")
+
+    root = state_root(args.state_root)
+    cursor_path = root / "cursors" / f"{args.cursor_key}.json"
+    prior_cursor = load_cursor(cursor_path)
+    merged_files = dict(prior_cursor["files"])
+    for path_key, snap_entry in snapshot["files"].items():
+        if not isinstance(snap_entry, dict) or "inode" not in snap_entry or "offset" not in snap_entry:
+            raise ValueError("malformed cursor_snapshot entry")
+        prior_entry = merged_files.get(path_key)
+        if isinstance(prior_entry, dict) and prior_entry.get("inode") == snap_entry["inode"]:
+            merged_offset = max(int(prior_entry.get("offset", 0)), int(snap_entry["offset"]))
+            merged_files[path_key] = {**snap_entry, "offset": merged_offset}
+        else:
+            merged_files[path_key] = dict(snap_entry)
+
+    next_cursor = {
+        "schema_version": SCHEMA_VERSION,
+        "accepted_at": utc_now(),
+        "source_id": payload.get("source_id") or opaque_source_id(),
+        "files": merged_files,
+    }
+    atomic_private_write(cursor_path, json.dumps(next_cursor, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({"ok": True, "cursor_key": args.cursor_key, "files": len(merged_files)}))
+    return 0
 
 
 def read_json_or_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -588,7 +655,7 @@ def command_report(args: argparse.Namespace) -> int:
     )
     output = "\n".join(lines)
     if args.output:
-        atomic_private_write(Path(args.output).expanduser(), output)
+        atomic_output_write(Path(args.output).expanduser(), output)
     else:
         print(output)
     return 0
@@ -624,7 +691,7 @@ def command_export_papercuts(args: argparse.Namespace) -> int:
             )
     encoded = json.dumps(exported, indent=2, sort_keys=True) + "\n"
     if args.output:
-        atomic_private_write(Path(args.output).expanduser(), encoded)
+        atomic_output_write(Path(args.output).expanduser(), encoded)
     else:
         print(encoded, end="")
     return 0
@@ -683,6 +750,15 @@ def build_parser() -> argparse.ArgumentParser:
     collect_parser.add_argument("--output")
     collect_parser.add_argument("--commit-cursor", action="store_true")
     collect_parser.set_defaults(func=command_collect)
+
+    commit_cursor_parser = subparsers.add_parser(
+        "commit-cursor",
+        help="advance a cursor only to the exact offsets recorded in an accepted collection file",
+    )
+    commit_cursor_parser.add_argument("--cursor-key", required=True)
+    commit_cursor_parser.add_argument("--input", required=True)
+    commit_cursor_parser.add_argument("--state-root")
+    commit_cursor_parser.set_defaults(func=command_commit_cursor)
 
     report_parser = subparsers.add_parser("report", help="render a sanitized review packet")
     report_parser.add_argument("--input", action="append", required=True)

@@ -655,8 +655,9 @@ Use these repo-managed helpers for regular non-Symphony multi-session work:
 get-cross-session-context --project-root "$PWD" ZON-71 --include-transcript-tail 3
 send-zellij-message --project-root "$PWD" --text "Please post a short status update." ZON-71
 send-zellij-message --project-root "$PWD" --text "Please post a short status update." --execute --submit enter ZON-71
+cursor="$(vb read personal --mentions --as agy/reviewer --json | jq -r '.cursor')"
+board-wake wait personal --as agy/reviewer --after "$cursor" --timeout 30m
 board-wake post --channel personal --as codex/zon-71 --expect review --round 1 --ref ZON-71 --body "@user/agy/reviewer Ready for diff review."
-board-wake wait personal --as agy/reviewer --timeout 30m
 pr-autoreview-loop status --repo ~/pro/botfiles --pr 123
 pr-autoreview-loop wait --repo ~/pro/botfiles --pr 123
 ```
