@@ -48,9 +48,10 @@ start-zellij-session-for-task --project-root "<project-root>" --no-codex-app-not
 
 Supported targets from the botfiles docs:
 - `here` (default)
+- `cpu`
+- `gpu`
+- `mac`
 - `ml`
-- `arya`
-- `agent`
 
 Behavior to preserve:
 - resolves tracker/slug context with shared task-status tooling
@@ -117,10 +118,9 @@ Behavior to preserve:
 
 The botfiles README documents reconnect-friendly shell helpers:
 - `work-here`
+- `work-cpu`, `work-gpu`, `work-mac`
 - `work-ml`, `work-ml-ssh`
-- `work-arya`, `work-arya-mosh`, `work-arya-ssh`
-- `work-agent`, `work-agent-mosh`, `work-agent-ssh`
-- raw shell shortcuts like `mml`, `marya`, `magent`
+- raw shell shortcut `mml` and Remote-SSH helper `cursor-ml`
 
 Important conventions:
 - `fzf` is needed for interactive picker mode
@@ -137,13 +137,12 @@ When using these helpers, verify with:
 - JSON output when available for structured inspection
 - remote-target project-root existence before assuming launch succeeded
 - when tracker/task-slug lookup returns `no_match` but you have a concrete session name from a Linear activation comment, retry `get-cross-session-context` with `--zellij-session <session>` for diagnostic live-session inspection only
-- for `send-zellij-message`, always do the JSON dry-run preview first; if preview
-  is unsafe, execution fails, or delivery remains unverified, treat the message
-  as not delivered and record the exact receipt before choosing a fallback
-  durable note
-- manual fallback means attach and inspect the exact pane, then let the human
-  decide how to handle an existing draft or selector. Do not clear, append to,
-  or submit unknown composer state through the helper
+- for `send-zellij-message`, always do the JSON dry-run preview first; follow
+  the bounded 3-attempt recovery and standing composer-replacement contract in
+  `codex/skills/cross-session-message/SKILL.md` (auto-clearing Claude suggestions
+  with `--replace-claude-suggestion` and discarding blocking composer text only
+  in the verified target agent pane, never in a shell, approval, or credential
+  prompt)
 
 ## Observed debug pitfall
 
@@ -157,7 +156,7 @@ In Arya supervision/debug flows, a freshly launched session may exist in `zellij
 ## Practical debug notes
 
 - In Hermes terminal calls, prefer passing bare tracker IDs like `ZON-101` to `start-zellij-session-for-task` instead of full `https://linear.app/...` URLs when possible. Full Linear URLs can trigger the terminal security scanner because of the `.app` TLD, while the tracker ID avoids the approval interruption and still resolves correctly.
-- Do not use `~` inside the terminal tool `workdir`; resolve it to an absolute path such as `/home/azureuser/pro/botfiles` first.
+- Do not use `~` inside the terminal tool `workdir`; resolve it to an absolute path such as `/srv/research/pro/botfiles` first.
 - In cron/supervision environments, verify the helper repo path exists on the current machine before assuming `~/pro/botfiles`-style commands are runnable. If the expected botfiles checkout is absent, fall back to durable passive evidence already referenced from Linear/task artifacts instead of claiming helper-based verification.
 - In passive Arya supervision, a `get-cross-session-context ... <TRACKER>` result of `status: no_match` does not by itself mean the lane lacks a reviewer-facing artifact or needs recovery; first inspect recent Linear comments because some review-ready lanes only surfaced their durable handoff in comments rather than a tracked task home.
 - If you retry with `--zellij-session <session>` for diagnostic inspection and the helper returns `status: ambiguous` with many candidate task homes, treat that as "no verified live execution substrate" for the target lane. Do not infer liveness from the shared zellij session name alone, and prefer a durable Linear note over any bounded nudge.

@@ -16,7 +16,7 @@ case "${BOT_CURSOR_ML_HOST_FALLBACK:-}" in
   ""|ladduu-dev-ml-vm*) BOT_CURSOR_ML_HOST_FALLBACK="$BOT_ML_HOST_FALLBACK" ;;
 esac
 unset -f work-arya work-arya-ssh work-arya-mosh work-agent work-agent-ssh work-agent-mosh marya magent 2>/dev/null || :
-: "${BOT_CURSOR_ML_PATH:=/home/azureuser}"
+: "${BOT_CURSOR_ML_PATH:=/srv/research/pro}"
 # Keep mosh usable in Ghostty by default.
 # --no-init avoids sending smcup/rmcup (alternate-screen init), which can make
 # touchpad scroll behave like Up/Down keys in some Ghostty + mosh sessions.

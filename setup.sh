@@ -81,7 +81,7 @@ check_ssh_workflow_tools() {
         echo "  [OK] ~/.ssh/config detected"
     else
         echo "  [MISSING] ~/.ssh/config"
-        echo "    Add host aliases used by work-* commands (for example ladduu-dev-ml-vm-ts)."
+        echo "    Add host aliases used by work-* commands (for example research-gpu-01-ts)."
     fi
 
     echo "  [INFO] Remote hosts need zellij installed for work-* attach/create commands."
@@ -437,13 +437,21 @@ for row in report.get("installed", []):
         return
     fi
 
-    for plugin_id in sites@openai-bundled visualize@openai-bundled; do
-        if printf '%s\n' "$enabled_plugin_ids" | grep -Fxq "$plugin_id"; then
-            echo "  [OK] $plugin_id"
-        else
-            echo "  [ACTION] codex plugin add $plugin_id --json"
-        fi
-    done
+    if printf '%s\n' "$enabled_plugin_ids" | grep -Fxq "sites@openai-curated-remote"; then
+        echo "  [OK] sites@openai-curated-remote"
+    elif printf '%s\n' "$enabled_plugin_ids" | grep -Fxq "sites@openai-bundled"; then
+        echo "  [OK] sites@openai-bundled"
+    else
+        echo "  [ACTION] codex plugin add sites@openai-curated-remote --json"
+    fi
+
+    if printf '%s\n' "$enabled_plugin_ids" | grep -Fxq "visualize@openai-bundled"; then
+        echo "  [OK] visualize@openai-bundled"
+    elif printf '%s\n' "$enabled_plugin_ids" | grep -Fxq "visualize@openai-curated-remote"; then
+        echo "  [OK] visualize@openai-curated-remote"
+    else
+        echo "  [ACTION] codex plugin add visualize@openai-bundled --json"
+    fi
     echo "  [INFO] plugin installation state stays in the local user config."
     echo ""
 }

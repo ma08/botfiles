@@ -14,6 +14,7 @@ These are user-level instructions for Google Antigravity shared across projects 
 - If a preference is only for one repo, one task, or a temporary session, keep it in local project instructions or task notes instead of global botfiles.
 - Treat leading ASCII-hyphen runs on session and thread titles as user-managed visual dividers. Preserve the exact existing generic prefix across renames. For a confidently identified unprefixed orchestration, umbrella, parent, bucket, or group-overview ticket (an overall-management session likely to manage multiple sessions around it in the sidebar), add the default `--- ` prefix only when no confirmed peer in that group within the active product is already prefixed; never remove, move, normalize, or deduplicate generic dividers automatically.
 - Session and thread titles associated with ZON-155 are a deliberate visual-divider exception: begin them with exactly `------- ZON-155`, then retain the normal ` · stable domain · current status` suffix.
+- When you hit durable workflow friction (repeated dead ends, misleading instructions, broken helpers, or avoidable privacy hazards), record one sanitized event via `log-agent-papercut` (`agent-maintenance log`) and continue; skip ordinary one-off command errors.
 
 ## Partner Mindset and Human Writing Style
 
