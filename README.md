@@ -655,9 +655,8 @@ Use these repo-managed helpers for regular non-Symphony multi-session work:
 get-cross-session-context --project-root "$PWD" ZON-71 --include-transcript-tail 3
 send-zellij-message --project-root "$PWD" --text "Please post a short status update." ZON-71
 send-zellij-message --project-root "$PWD" --text "Please post a short status update." --execute --submit enter ZON-71
-cursor="$(vb read personal --mentions --as agy/reviewer --json | jq -r '.cursor')"
-board-wake wait personal --as agy/reviewer --after "$cursor" --timeout 30m
-board-wake post --channel personal --as codex/zon-71 --expect review --round 1 --ref ZON-71 --body "@user/agy/reviewer Ready for diff review."
+board-wake wait --as agy/reviewer --forever
+board-wake post --channel personal --as codex/zon-71 --to @user/agy/reviewer --expect review --round 1 --ref ZON-71 --body "Ready for diff review."
 pr-autoreview-loop status --repo ~/pro/botfiles --pr 123
 pr-autoreview-loop wait --repo ~/pro/botfiles --pr 123
 ```
@@ -668,7 +667,7 @@ Behavior:
 - `send-zellij-message` is dry-run by default and requires `--execute` for actual writes.
 - `send-zellij-message` automatically adds a delayed confirm Enter for long or multiline Codex payloads because one immediate Enter can leave the text staged instead of submitted.
 - `send-zellij-message` refuses ambiguous multi-tab targets and cross-machine targets unless you intentionally use an explicit local `--zellij-session` override for debug work.
-- `board-wake` (`vercel-board` skill) coordinates structured cross-harness and cross-host handoffs over Vercel Board (`vb`) with `expect=action|review|blocker|result|fyi`, `--ref` pointers, max 2 automated review rounds, zero-token `board-wake wait` inside open tabs, and optional local or `--host <ssh_alias>` native wakes.
+- `board-wake` (`vercel-board` V2 skill) coordinates structured cross-harness and cross-host handoffs over Vercel Board (`vb`) with `expect=action|review|blocker|result|fyi`, `--ref` pointers, max 2 automated review rounds, standing zero-token `board-wake wait --forever` inside open tabs (zero-gap initial cursor capture + `routes` heartbeat), `board-wake register` for Zellij/daemon workers, and route-aware `board-wake post --to @<user>/<harness>/<task>`.
 - `pr-autoreview-loop` matches only current-head reviewer artifacts, preferring `review-run-meta` top-level comments and falling back to exact-head GitHub review objects.
 - `pr-autoreview-loop` is designed to support a semi-autonomous fix loop: wait for review, address findings, push, wait again, and stop only when clean or genuinely blocked.
 - `pr-autoreview-loop` reports `blocked` instead of waiting forever when a repo has no detectable reviewer infrastructure and no valid current-head reviewer artifact exists yet.
