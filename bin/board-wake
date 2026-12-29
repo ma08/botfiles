@@ -63,7 +63,7 @@ DEFAULT_BOUNDED_TIMEOUT = "30m"
 DEFAULT_BOARD_WAIT_TTL = 2700
 DEFAULT_PUSH_TTL = 86400
 DEFAULT_RELAY_PROFILE = "codex/desktop-relay"
-DEFAULT_RELAY_TTL = 900
+DEFAULT_RELAY_TTL = 2700
 MAX_DELIVERED_HISTORY = 500
 HOSTED_CURSOR_RE = re.compile(r"\A(?:x1\.([0-9a-z]{6,12})\.(\d+)\.c1\.|y1\.([0-9a-z]{6,12})\.c1\.)")
 CODEX_HOST_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
@@ -2973,7 +2973,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rp.add_argument("--as", dest="profile", default=DEFAULT_RELAY_PROFILE, help="Relay Board profile.")
     p_rp.add_argument("--state-file", required=True, help="Path to local JSON cursor/dedupe state file (0600).")
-    p_rp.add_argument("--ttl", type=int, default=DEFAULT_RELAY_TTL, help="Relay heartbeat TTL in seconds (default: 900).")
+    p_rp.add_argument("--ttl", type=int, default=DEFAULT_RELAY_TTL, help="Relay heartbeat TTL in seconds (default: 2700).")
     p_rp.add_argument("--max-deliveries", type=int, default=20, help="Max deliveries returned per poll (default: 20).")
     p_rp.add_argument(
         "--registered-only",
