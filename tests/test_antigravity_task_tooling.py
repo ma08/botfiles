@@ -156,6 +156,96 @@ class AntigravityTaskStatusTests(unittest.TestCase):
                 )
                 self.assertEqual(resolved_sub, "exact-subdir-session")
 
+    def test_claude_session_resolution_covers_repo_root_fallback_recency_and_ancestor_pid(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            repo = Path(tmp) / "repo"
+            sub = repo / "packages" / "app"
+            (repo / ".git").mkdir(parents=True)
+            sub.mkdir(parents=True)
+            claude_dir = fake_home / ".claude"
+            claude_dir.mkdir(parents=True)
+
+            # Case 1 (Thread #14): prompt recorded only at /repo, invoked from /repo/packages/app.
+            (claude_dir / "history.jsonl").write_text(
+                json.dumps(
+                    {
+                        "project": str(repo.resolve()),
+                        "sessionId": "repo-root-only-session",
+                        "timestamp": 1_700_000_000_000,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with patch.object(Path, "home", return_value=fake_home):
+                self.assertEqual(
+                    task_status_common.resolve_agent_session_id(
+                        {"CLAUDECODE": "1"},
+                        project_root=str(sub.resolve()),
+                    ),
+                    "repo-root-only-session",
+                )
+
+            # Case 2 (Thread #9): stale days-old subdir entry loses to newer repo-root session.
+            (claude_dir / "history.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "project": str(sub.resolve()),
+                                "sessionId": "stale-subdir-session",
+                                "timestamp": 1_700_000_000_000,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "project": str(repo.resolve()),
+                                "sessionId": "fresh-root-session",
+                                "timestamp": 1_700_200_000_000,
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with patch.object(Path, "home", return_value=fake_home):
+                self.assertEqual(
+                    task_status_common.resolve_agent_session_id(
+                        {"CLAUDECODE": "1"},
+                        project_root=str(sub.resolve()),
+                    ),
+                    "fresh-root-session",
+                )
+
+            # Case 3 (Thread #10): active subdir session via live ancestor PID wins even after newer parent prompt.
+            sessions_dir = claude_dir / "sessions"
+            sessions_dir.mkdir(parents=True, exist_ok=True)
+            _, my_proc_start, _ = task_status_common._read_parent_pid_and_start(os.getpid())
+            session_meta: dict[str, object] = {
+                "pid": os.getpid(),
+                "sessionId": "live-ancestor-subdir-session",
+                "cwd": str(sub.resolve()),
+            }
+            if my_proc_start is not None:
+                session_meta["procStart"] = my_proc_start
+            (sessions_dir / f"{os.getpid()}.json").write_text(
+                json.dumps(session_meta),
+                encoding="utf-8",
+            )
+            with patch.object(Path, "home", return_value=fake_home):
+                self.assertEqual(
+                    task_status_common.resolve_agent_session_id(
+                        {"CLAUDECODE": "1"},
+                        project_root=str(sub.resolve()),
+                    ),
+                    "live-ancestor-subdir-session",
+                )
+
     def test_resolve_antigravity_transcript_path_from_app_data_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp) / "ag-data"

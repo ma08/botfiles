@@ -18,18 +18,28 @@ approval trail.
    - a compact inline summary in chat (goal, numbered high-level steps, and key
      tradeoffs/risks scannable in ~30 seconds without opening another file);
    - a clickable `file://` link directly to the exact plan section and line
-     range in `status.md` (for example `[status.md](file:///abs/path/to/status.md#L45-L95)`
-     plus the repo-relative path for terminal SSH sessions, or to the reviewed
-     standalone plan file `#L..` if no task folder exists yet);
+     range in `status.md` (or to the reviewed standalone plan `.md` file `#L..`
+     when no task folder exists yet). On a local host (or inside a Remote-SSH
+     IDE workspace connected to the VM), link `[status.md](file:///abs/path/to/status.md#L45-L95)`
+      directly. When a remote Linux VM session is being reviewed from a Mac
+     client (where `file:///srv/...` or `file:///home/...` would fail on the
+     Mac filesystem), `scp` a review copy of `status.md` (or the standalone
+     plan `.md`) to the Mac when `$BOT_MAC_HOST` (or the configured Mac SSH
+     alias) is reachable (for example `scp <plan-or-status.md> "$BOT_MAC_HOST:/tmp/<slug>-plan.md"`),
+     link that Mac-local `file://` URL with `#L..`, and list the canonical
+     remote path as plain code (`<remote-host>:<abs-path>#L..`);
    - for substantial or multi-step plans automatically (or whenever requested),
      a self-contained `context-explainer` regular-mode HTML review artifact at
-     `task-progress-artifacts/<slug>-plan-review.html` (high-level visual/table
-     scan visible on load plus expandable `<details>` sections for deeper
-     details), linked via clickable `file://` URL alongside `status.md` (on a
-     remote VM, also copy the HTML to the local Mac via `context-explainer`'s
-     `scripts/copy_explainer_to_mac.py` when reachable and report both links;
-     tiny 2 to 3 step plans only need the inline summary plus the `status.md#L..`
-     link).
+     `task-progress-artifacts/<slug>-plan-review.html` (or a sibling
+     `<slug>-plan-review.html` beside a standalone plan file when no task
+     folder exists yet), with a high-level visual/table scan visible on load
+     plus expandable `<details>` sections for deeper details. On a local host,
+     link its local `file://` URL; on a remote VM reviewed from a Mac, copy the
+     HTML to the Mac via `context-explainer`'s `scripts/copy_explainer_to_mac.py`
+     when reachable (`copy_explainer_to_mac.py` accepts `.html`/`.htm`/`.tex`/`.pdf`,
+     whereas Markdown uses `scp`), link the Mac-local `file://` URL, and list
+     the canonical remote artifact path as plain code (tiny 2 to 3 step plans
+     only need the inline summary plus the Markdown `#L..` link).
 4. Use the active harness's interactive multiple-choice question tool
    (`ask_question` in Antigravity, `request_user_input` in Codex, or
    `AskUserQuestion` in Claude Code) for one focused decision at a time with 2-3
@@ -41,20 +51,24 @@ approval trail.
 5. After every answer, state the locked implication in one or two sentences,
    then ask the next unresolved decision. Keep an explicit decision ledger.
 6. Before the final confirmation, if interview answers changed the proposed
-   plan, update `## Proposed Plan` in `status.md` (and refresh
-   `task-progress-artifacts/<slug>-plan-review.html` plus its Mac copy when
-   applicable) so the linked files reflect every locked decision rather than the
-   opening draft. Then summarize the accumulated safeguards and locked plan
-   concisely (including the refreshed clickable `file://` link to the exact
-   updated plan section in `status.md#L..` and the HTML review artifact link
-   when applicable), and ask whether to save only or save and execute unless the
-   user has already made the intended post-review action unambiguous.
+   plan, update `## Proposed Plan` in `status.md` (or update the reviewed
+   standalone plan `.md` file in place when no task folder exists yet, without
+   creating an unrequested task folder) and refresh the HTML review artifact
+   plus any Mac review copies (`scp` for the Markdown file, `copy_explainer_to_mac.py`
+   for the HTML artifact) so every linked file reflects the locked decisions
+   rather than the opening draft. Then summarize the accumulated safeguards and
+   locked plan concisely, include the refreshed clickable `file://` link to the
+   exact updated plan section `#L..` (in `status.md`, the standalone plan file,
+   or the refreshed Mac review copy) plus the HTML review artifact link when
+   applicable, and ask whether to save only or save and execute unless the user
+   has already made the intended post-review action unambiguous.
 7. Treat the answers as review/confirmation only when the user explicitly said
    they should count that way. Preserve the exact answers as immutable task
    input.
 8. If the final selection authorizes execution:
    - persist the full accepted plan in the canonical task status file before
-     implementation;
+     implementation (creating the task folder first if reviewing a standalone
+     plan that had no task folder yet);
    - include timestamp, accepted signal, supersedes value, revision summary,
      full plan, acceptance criteria, and hard boundaries;
    - create or update the requested goal;
