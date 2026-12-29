@@ -574,14 +574,7 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
     sub-second.
     """
     history_path = Path.home() / ".claude" / "history.jsonl"
-    cwd_resolved = Path(project_root).expanduser().resolve() if project_root else Path.cwd().resolve()
-    inferred_root = infer_project_root_from_path(cwd_resolved)
-    # Include both the exact invoking cwd (for subdirectory Claude launches) and
-    # the enclosing repo root (when a shell cd'd into a subdir), then pick the
-    # most recent prompt/session across both so stale older sessions never win.
-    candidate_roots = {str(cwd_resolved)}
-    if inferred_root:
-        candidate_roots.add(str(inferred_root.resolve()))
+    root = str(Path(project_root or os.getcwd()).expanduser().resolve())
 
     if history_path.is_file():
         try:
@@ -597,31 +590,28 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
                 entry = json.loads(stripped)
             except (json.JSONDecodeError, ValueError):
                 continue
-            if entry.get("project") not in candidate_roots:
+            if entry.get("project") != root:
                 continue
             session_id = (entry.get("sessionId") or "").strip()
             if session_id:
                 return session_id
 
-    # Secondary fallback: newest per-session JSONL across candidate_roots.
-    session_files: list[Path] = []
-    for root in sorted(candidate_roots):
-        encoded = _encode_claude_project_dir(root)
-        project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
-        if not project_sessions_dir.is_dir():
-            continue
+    # Secondary fallback: newest per-session JSONL under ~/.claude/projects/<encoded>/.
+    encoded = _encode_claude_project_dir(root)
+    project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
+    if project_sessions_dir.is_dir():
         try:
-            session_files.extend(
-                path
-                for path in project_sessions_dir.glob("*.jsonl")
-                if path.is_file() and not path.stem.startswith("agent-")
+            candidates = sorted(
+                (
+                    path
+                    for path in project_sessions_dir.glob("*.jsonl")
+                    if path.is_file() and not path.stem.startswith("agent-")
+                ),
+                key=lambda item: item.stat().st_mtime_ns,
+                reverse=True,
             )
-        except OSError:
-            continue
-    if session_files:
-        try:
-            newest = max(session_files, key=lambda item: item.stat().st_mtime_ns)
-            return newest.stem
+            if candidates:
+                return candidates[0].stem
         except OSError:
             pass
 

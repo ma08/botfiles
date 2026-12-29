@@ -26,12 +26,12 @@ If no description is provided, ask for one.
 
 Even when the user does not explicitly invoke `$start-new-task` / `/start-new-task` or ask for a ticket, every new untracked session (and any quick chat that grows into multi-step work) must proactively assess whether the work needs a tracker ticket and task folder:
 
-1. **Clearly substantial, multi-step, or durable work:** Automatically run this skill (creating a Linear ticket by default unless the user asked for local-only work or named another tracker, scaffolding the task folder, and renaming the session) without waiting to be asked.
+1. **Clearly substantial, multi-step, or durable mutating/tracked work:** Automatically run this skill (creating a Linear ticket by default unless the user asked for local-only work or named another tracker, scaffolding the task folder, and renaming the session) without waiting to be asked.
 2. **Borderline or ambiguous scope:** Ask one focused interactive multiple-choice question (`ask_question` in Antigravity, `request_user_input` in Codex, or `AskUserQuestion` in Claude Code) with three options:
    - `(Recommended) Create new Linear ticket + task folder`
    - `Attach to an existing ticket` (resolve the ticket and adopt via `continue-task` if a task folder already exists, or scaffold via `start-new-task <ticket>` if none exists yet)
    - `Keep quick & local (no ticket)`
-3. **Clearly tiny or read-only one-offs** (quick factual Q&A, 1-minute lookup, trivial typo fix, or explicitly local-only request): Skip ticket creation so Linear stays noise-free.
+3. **Clearly tiny one-offs or explicitly read-only / findings-only / no-mutation requests** (quick factual Q&A, 1-minute lookup, trivial typo fix, explicitly local-only request, `reorient-myself`, or read-only audit/code review): Skip automatic ticket and task-folder creation so Linear stays noise-free and read-only boundaries remain intact.
 
 Preserve degraded mode: if Linear tooling/auth is unavailable, create the local task folder, record why no tracker was created in `status.md`, and inform the user.
 
@@ -188,8 +188,8 @@ If critical planning context is still missing:
 - Update `status.md` with the current state and a `## Proposed Plan` section before asking for implementation approval.
 - Never float the plan-approval widget blind. Right above invoking the interactive question tool (`ask_question`, `request_user_input`, or `AskUserQuestion`) in the exact same turn, always surface:
   1. **Compact inline summary in chat:** Goal, numbered high-level steps, and key tradeoffs/risks (scannable in ~30 seconds without opening another file).
-  2. **Clickable `file://` link directly to the exact `## Proposed Plan` line range in `status.md`** (for example `[status.md](file:///abs/path/to/status.md#L45-L95)`).
-  3. **Scannable self-contained HTML review artifact (`task-progress-artifacts/<slug>-plan-review.html`):** Generate automatically for substantial or multi-step plans (or whenever requested) using `context-explainer` regular mode (high-level visual/table scan visible on load, plus expandable `<details>` sections for deeper details), and include its clickable `file://` link (`[<slug>-plan-review.html](file:///abs/path/to/task-progress-artifacts/<slug>-plan-review.html)`) right alongside the `status.md` link. Tiny 2 to 3 step plans only need the inline summary plus the clickable `status.md#L..` link.
+  2. **Clickable `file://` link directly to the exact `## Proposed Plan` line range in `status.md`** (for example `[status.md](file:///abs/path/to/status.md#L45-L95)` for IDE and Remote-SSH workspace openers, plus the repo-relative `status.md` path for terminal SSH sessions).
+  3. **Scannable self-contained HTML review artifact (`task-progress-artifacts/<slug>-plan-review.html`):** Generate automatically for substantial or multi-step plans (or whenever requested) using `context-explainer` regular mode (high-level visual/table scan visible on load, plus expandable `<details>` sections for deeper details), and include its clickable `file://` link (`[<slug>-plan-review.html](file:///abs/path/to/task-progress-artifacts/<slug>-plan-review.html)`) right alongside the `status.md` link. When running on a remote VM, also copy the HTML artifact (and `status.md` if terminal-only) to the local Mac via `context-explainer`'s `scripts/copy_explainer_to_mac.py` when reachable and report both the canonical remote path and the local Mac path. Tiny 2 to 3 step plans only need the inline summary plus the clickable `status.md#L..` link.
 - Present the plan review using the active harness's interactive question tool (`ask_question`, `request_user_input`, or `AskUserQuestion`) instead of a plain-text "should I continue?" follow-up.
 - Include these options at minimum:
   - `Approve plan`
