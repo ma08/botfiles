@@ -225,19 +225,40 @@ class AntigravityTaskStatusTests(unittest.TestCase):
             # Case 3 (Thread #10): active subdir session via live ancestor PID wins even after newer parent prompt.
             sessions_dir = claude_dir / "sessions"
             sessions_dir.mkdir(parents=True, exist_ok=True)
-            _, my_proc_start, _ = task_status_common._read_parent_pid_and_start(os.getpid())
+            fake_claude_pid = os.getpid()
             session_meta: dict[str, object] = {
-                "pid": os.getpid(),
+                "pid": fake_claude_pid,
                 "sessionId": "live-ancestor-subdir-session",
                 "cwd": str(sub.resolve()),
+                "procStart": 529650525,
             }
-            if my_proc_start is not None:
-                session_meta["procStart"] = my_proc_start
-            (sessions_dir / f"{os.getpid()}.json").write_text(
+            (sessions_dir / f"{fake_claude_pid}.json").write_text(
                 json.dumps(session_meta),
                 encoding="utf-8",
             )
-            with patch.object(Path, "home", return_value=fake_home):
+            with (
+                patch.object(Path, "home", return_value=fake_home),
+                patch.object(
+                    task_status_common,
+                    "_read_parent_pid_and_start",
+                    return_value=(1, 529650525, "claude"),
+                ),
+            ):
+                self.assertEqual(
+                    task_status_common.resolve_agent_session_id(
+                        {"CLAUDECODE": "1"},
+                        project_root=str(sub.resolve()),
+                    ),
+                    "live-ancestor-subdir-session",
+                )
+            with (
+                patch.object(Path, "home", return_value=fake_home),
+                patch.object(
+                    task_status_common,
+                    "_read_parent_pid_and_start",
+                    return_value=(1, None, "claude"),
+                ),
+            ):
                 self.assertEqual(
                     task_status_common.resolve_agent_session_id(
                         {"CLAUDECODE": "1"},

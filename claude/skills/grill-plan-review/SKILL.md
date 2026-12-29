@@ -22,7 +22,7 @@ approval trail.
      when no task folder exists yet). On a local host (or inside a Remote-SSH
      IDE workspace connected to the VM), link `[status.md](file:///abs/path/to/status.md#L45-L95)`
       directly. When a remote Linux VM session is being reviewed from a Mac
-     client (where `file:///srv/...` or `file:///home/...` would fail on the
+     client (where `file:///srv/...` or `file:///home/<user>/...` would fail on the
      Mac filesystem), `scp` a review copy of `status.md` (or the standalone
      plan `.md`) to the Mac when `$BOT_MAC_HOST` (or the configured Mac SSH
      alias) is reachable (for example `scp <plan-or-status.md> "$BOT_MAC_HOST:/tmp/<slug>-plan.md"`),
@@ -51,17 +51,21 @@ approval trail.
 5. After every answer, state the locked implication in one or two sentences,
    then ask the next unresolved decision. Keep an explicit decision ledger.
 6. Before the final confirmation, if interview answers changed the proposed
-   plan, update `## Proposed Plan` in `status.md` (or update the reviewed
-   standalone plan `.md` file in place when no task folder exists yet, without
-   creating an unrequested task folder) and refresh the HTML review artifact
-   plus any Mac review copies (`scp` for the Markdown file, `copy_explainer_to_mac.py`
-   for the HTML artifact) so every linked file reflects the locked decisions
-   rather than the opening draft. Then summarize the accumulated safeguards and
-   locked plan concisely, include the refreshed clickable `file://` link to the
-   exact updated plan section `#L..` (in `status.md`, the standalone plan file,
-   or the refreshed Mac review copy) plus the HTML review artifact link when
-   applicable, and ask whether to save only or save and execute unless the user
-   has already made the intended post-review action unambiguous.
+   plan, update `## Proposed Plan` in `status.md` when an active task folder
+   exists, or write a sibling revised preview file (`<slug>-revised-plan.md`)
+   when reviewing a standalone plan without a task folder so the original
+   standalone plan file is not mutated before the user confirms saving (and
+   without creating an unrequested task folder). Refresh the HTML review
+   artifact plus any Mac review copies (`scp` for the Markdown file,
+   `copy_explainer_to_mac.py` for the HTML artifact) so every linked file
+   reflects the locked decisions rather than the opening draft. Then summarize
+   the accumulated safeguards and locked plan concisely, include the refreshed
+   clickable `file://` link to the exact updated plan section `#L..` (in
+   `status.md`, `<slug>-revised-plan.md`, or the refreshed Mac review copy)
+   plus the HTML review artifact link when applicable, and ask whether to save
+   only or save and execute unless the user has already made the intended
+   post-review action unambiguous (write back to the original standalone plan
+   file only after the user confirms saving).
 7. Treat the answers as review/confirmation only when the user explicitly said
    they should count that way. Preserve the exact answers as immutable task
    input.
