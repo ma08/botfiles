@@ -12,7 +12,21 @@ approval trail.
    Resolve discoverable facts yourself instead of asking the user.
 2. Extract only decisions that materially change scope, safety, cost,
    reversibility, sequencing, validation, or stopping conditions.
-3. Use the active harness's interactive multiple-choice question tool
+3. Never float the plan-review interview or final confirmation blind. On the
+   opening turn (right above Decision 1) and again on the final pre-execution
+   confirmation turn, always surface:
+   - a compact inline summary in chat (goal, numbered high-level steps, and key
+     tradeoffs/risks scannable in ~30 seconds without opening another file);
+   - a clickable `file://` link directly to the exact plan section and line
+     range in `status.md` (for example `[status.md](file:///abs/path/to/status.md#L45-L95)`,
+     or to the reviewed standalone plan file `#L..` if no task folder exists yet);
+   - for substantial or multi-step plans automatically (or whenever requested),
+     a self-contained `context-explainer` regular-mode HTML review artifact at
+     `task-progress-artifacts/<slug>-plan-review.html` (high-level visual/table
+     scan visible on load plus expandable `<details>` sections for deeper
+     details), linked via clickable `file://` URL alongside `status.md` (tiny 2
+     to 3 step plans only need the inline summary plus the `status.md#L..` link).
+4. Use the active harness's interactive multiple-choice question tool
    (`ask_question` in Antigravity, `request_user_input` in Codex, or
    `AskUserQuestion` in Claude Code) for one focused decision at a time with 2-3
    concrete, jargon-free options. Put the recommended option first, label it
@@ -20,22 +34,24 @@ approval trail.
    and tradeoff. Always emit the interactive question tool call in the same turn
    as any brief plain-English setup text; never stop after a prose lead-in
    without invoking the widget.
-4. After every answer, state the locked implication in one or two sentences,
+5. After every answer, state the locked implication in one or two sentences,
    then ask the next unresolved decision. Keep an explicit decision ledger.
-5. Before the final confirmation, summarize the accumulated safeguards
-   concisely. Ask whether to save only or save and execute unless the user has
-   already made the intended post-review action unambiguous.
-6. Treat the answers as review/confirmation only when the user explicitly said
+6. Before the final confirmation, summarize the accumulated safeguards and
+   locked plan concisely (including the refreshed clickable `file://` link to
+   the exact plan section in `status.md#L..` and the HTML review artifact link
+   when applicable). Ask whether to save only or save and execute unless the
+   user has already made the intended post-review action unambiguous.
+7. Treat the answers as review/confirmation only when the user explicitly said
    they should count that way. Preserve the exact answers as immutable task
    input.
-7. If the final selection authorizes execution:
+8. If the final selection authorizes execution:
    - persist the full accepted plan in the canonical task status file before
      implementation;
    - include timestamp, accepted signal, supersedes value, revision summary,
      full plan, acceptance criteria, and hard boundaries;
    - create or update the requested goal;
    - execute without another redundant approval prompt.
-8. Stop for clarification instead of inferring approval when the interview
+9. Stop for clarification instead of inferring approval when the interview
    exposes a new action outside the reviewed scope.
 
 Keep the interaction easy to scan: lead with the current decision, avoid
