@@ -340,7 +340,7 @@ def build_pointer(
     ref_part = f" ref={sanitize_token(ref, 80)}" if ref else ""
     pointer = (
         f"[Board {ch_read} msg={mid} expect={exp}{ref_part} from={prof}] "
-        f"Read: vb read {ch_read}"
+        f"Read: vb read {ch_read} (load vercel-board skill to reply)"
     )
     return pointer[:MAX_POINTER_LEN]
 

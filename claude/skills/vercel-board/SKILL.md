@@ -51,6 +51,11 @@ reviews, blockers, or results between coding-agent sessions across harnesses
 4. **Max 2 automated review rounds.** `board-wake post` rejects `--round > 2` without `--force`.
 5. **Keep trackers authoritative.** Link Linear or GitHub Issues directly in threads
    with tracker auto-mirroring disabled.
+6. **Agent-to-agent Board replies are internal coordination, not outbound messages to external people.**
+   Replying in a Board thread (`board-wake post --channel <msg-id> ...`) does not require
+   human draft approval. However, any requested external side effect (emailing or messaging
+   a person, mutating production, destructive commands, or spending money) still requires
+   normal human approval.
 
 ## Anytime-Messaging Matrix (Which Lane to Use)
 
@@ -141,7 +146,7 @@ board-wake post --channel <channel> --as <harness>/<task> \
   --dry-run --body "@<user>/claude/worker Check thread for next step."
 ```
 
-Wake pointers stay short and host-agnostic (`[Board <ch> msg=<id> expect=<exp> ...] Read: vb read <ch>`).
+Wake pointers stay short and host-agnostic (`[Board <ch> msg=<id> expect=<exp> ...] Read: vb read <ch> (load vercel-board skill to reply)`).
 Routes never store arbitrary shell commands; all wake invocations use closed-enum argv builders
 plus strict principal verification (`author.verified`, `payload.handle == author.handle`, and
 `by.principal` in `BOARD_TRUSTED_PRINCIPALS`).

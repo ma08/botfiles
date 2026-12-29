@@ -184,7 +184,9 @@ class BoardWakeTests(unittest.TestCase):
         self.assertNotIn("\x1b", ptr)
         self.assertNotIn("MEDIA:", ptr)
         self.assertIn("MEDIA_REF:/etc/passwd", ptr)
-        self.assertTrue(ptr.endswith("Read: vb read 14"))
+        self.assertTrue(
+            ptr.endswith("Read: vb read 14 (load vercel-board skill to reply)")
+        )
         self.assertLessEqual(len(ptr), bw.MAX_POINTER_LEN)
 
     def test_vb_post_terminates_options_before_body_and_blocks_bare_dash(self) -> None:
