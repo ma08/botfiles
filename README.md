@@ -2,7 +2,7 @@
 
 Opinionated configuration files for coding-agent workflows, designed to stay portable across machines and agent ecosystems.
 
-This is my personal "botfiles" repo: a play on Unix-style dotfiles, but focused on agent behavior rather than only shell/editor setup. It keeps Codex, Claude Code, hooks, skills, task-status conventions, zellij helpers, and notification wiring aligned across the machines where I run long-lived coding agents.
+This is my personal "botfiles" repo: a play on Unix-style dotfiles, but focused on agent behavior rather than only shell/editor setup. It keeps Codex, Claude Code, Google Antigravity, hooks, skills, task-status conventions, Vercel Board (`board-wake`) and zellij helpers, and notification wiring aligned across the machines where I run long-lived coding agents.
 
 Read the companion X Article: [Botfiles: A Dotfiles-Inspired Model-Agnostic Setup for 24/7 Agents](https://x.com/curious_queue/status/2049660997993152855).
 
@@ -136,10 +136,12 @@ Then recommend the smallest useful changes I should make.
 - **claude/agents/** - Source-controlled custom Claude Code subagents, synced into `~/.claude/agents` (`oracle-awaiter`, `reviewer`)
 - **codex/agents/** - Source-controlled custom Codex agents, synced into `~/.codex/agents` (`oracle_awaiter`, `reviewer`)
 - **codex/** - Codex CLI config, synced skills, and global AGENTS instructions
+- **antigravity/** - Google Antigravity global instructions (`AGENTS.md`), modular `rules/*.md`, `skills.json`, and notification hooks (`~/.gemini/config/`)
+- **backup_skills/** - Archived reference skills excluded from active `setup.sh` symlinks
 - **secrets/** - Centralized secret templates and local runtime secret files
-- **.botenv** — Non-interactive-safe core bootstrap (secrets, PATH, EDITOR, TERM, UV_BIN)
+- **.botenv** - Non-interactive-safe core bootstrap (secrets, PATH, EDITOR, TERM, UV_BIN)
 - **.botrc** - Interactive shell layer (aliases, functions) that sources `.botenv`
-- **bin/** - Repo-managed command wrappers for Oracle, Google Workspace, zellij session launch, and cross-session helpers
+- **bin/** - Repo-managed command wrappers for Oracle, Google Workspace, Vercel Board (`board-wake`), `agent-maintenance`, zellij session launch, and cross-session helpers
 - **shell/** - Reusable shell modules loaded by `.botrc` (for example SSH workflow helpers)
 - **zellij/** - Canonical Zellij config (including remaps away from `Ctrl+g` and `Ctrl+t`)
 - **docs/** - Shared contracts for task-status metadata and cross-session orchestration
@@ -310,7 +312,7 @@ ln -sf ~/pro/botfiles/claude/skills ~/.claude/skills
 ln -sf ~/pro/botfiles/claude/agents ~/.claude/agents
 [ -e ~/.codex/config.toml ] || install -m 0600 /dev/null ~/.codex/config.toml
 ~/pro/botfiles/bin/install-codex-system-config --apply
-codex plugin add sites@openai-bundled --json
+codex plugin add sites@openai-curated-remote --json   # or sites@openai-bundled on older codex-cli
 codex plugin add visualize@openai-bundled --json
 for profile in chatgpt azure openai_api v0; do
   ln -sf ~/pro/botfiles/codex/${profile}.config.toml ~/.codex/${profile}.config.toml
@@ -578,29 +580,24 @@ The `shell/20-ssh-workflows.sh` module provides reconnect-friendly helpers for z
 
 ```bash
 work-here          # manage zellij sessions on the current machine
-work-ml            # mosh-first connect to ML VM, pick/create zellij session
-work-ml-ssh        # SSH-only fallback path for ML VM
-work-arya          # SSH-first connect to Aryabhatta, pick/create zellij session
-work-arya-mosh     # mosh-first path for Aryabhatta (use when UDP is available)
-work-arya-ssh      # explicit SSH path for Aryabhatta
-work-agent         # SSH-first connect to agent-prod; prefer Tailscale alias, then public alias
-work-agent-mosh    # mosh-first path for agent-prod with the same alias fallback
-work-agent-ssh     # explicit SSH path for agent-prod with the same alias fallback
-mml                # raw shell shortcut (mosh-first, no zellij attach)
-marya              # raw shell shortcut (mosh-first, no zellij attach)
-magent             # raw shell shortcut for agent-prod (mosh-first, no zellij attach; Tailscale then public alias)
-cursor-ml          # open/reuse Cursor window at ML VM home over Remote-SSH
+work-cpu           # SSH connect to canonical CPU host (work-cpu), pick/create zellij session
+work-gpu           # SSH connect to GPU host (work-gpu), pick/create zellij session
+work-mac           # SSH connect to primary Mac (work-mac), pick/create zellij session
+work-ml            # mosh-first connect to GPU/ML host, pick/create zellij session
+work-ml-ssh        # SSH-only path for GPU/ML host
+mml                # raw shell shortcut for GPU/ML host (mosh-first, no zellij attach)
+cursor-ml          # open/reuse Cursor window at GPU/ML workspace over Remote-SSH
 ```
 
 Dependency behavior:
 - `fzf` is required for interactive picker mode.
-- If `fzf` is missing, pass a session name explicitly (example: `work-ml my-session` or `work-here my-session`).
+- If `fzf` is missing, pass a session name explicitly (example: `work-gpu my-session` or `work-here my-session`).
 - Local `zellij` is required for `work-here`; remote hosts still need `zellij` for all `work-*` attach/create flows.
-- `mosh` is only required for mosh-first commands (`work-ml`, `work-arya-mosh`, `work-agent-mosh`) and raw shell shortcuts (`mml`, `marya`, `magent`).
+- `mosh` is only required for mosh-first commands (`work-ml`) and raw shell shortcuts (`mml`).
 - If `mosh` is missing or transport fails, mosh-based workflows fall back to SSH on the selected host alias.
-- Host selection can include both primary and fallback aliases when configured. ML always probes both. Agent-prod defaults to `ladduu-agent-prod` first and `ladduu-agent-prod-public` second only when you keep the built-in primary alias; if you override just `BOT_AGENT_HOST` or `BOT_AGENT_HOST_PRIMARY`, the fallback stays empty unless you set `BOT_AGENT_HOST_FALLBACK` explicitly.
+- If `work-cpu`, `work-gpu`, or `work-mac` targets the machine you are already on (matched via `BOT_MACHINE_SSH_ALIAS`), it routes directly to `work-here`.
 - Cursor Remote-SSH uses SSH transport and cannot run directly over mosh transport.
-- Use `cursor-ml` for editor workflow, `mml` for the ML raw terminal workflow, and `magent` for the agent-prod raw terminal workflow.
+- Use `cursor-ml` for editor workflow and `mml` for the raw terminal workflow.
 
 Interactive picker behavior:
 - Current and active sessions are listed first with inline zellij metadata; `EXITED` sessions are grouped below them.
@@ -646,7 +643,7 @@ Behavior:
 - That seeded `start-new-task` flow is expected to continue through initial tracker/local context review and first-pass plan approval in the child session when enough information is already available.
 - Uses `codex --dangerously-bypass-approvals-and-sandbox` for Codex launches,
   preserving the current CLI equivalent of the older `--yolo` shorthand.
-- Prints the attach hint (`zellij attach ...`, `work-ml ...`, `work-arya ...`, or `work-agent ...`) plus the seeded initial prompt after launch.
+- Prints the attach hint (`zellij attach ...`, `work-cpu ...`, `work-gpu ...`, `work-mac ...`, or `work-ml ...`) plus the seeded initial prompt after launch.
 - Supports `--dry-run` for inspection without starting the session.
 - For remote targets, fails early if the resolved project root is not checked out on that host instead of launching an immediately exited session.
 
@@ -658,6 +655,8 @@ Use these repo-managed helpers for regular non-Symphony multi-session work:
 get-cross-session-context --project-root "$PWD" ZON-71 --include-transcript-tail 3
 send-zellij-message --project-root "$PWD" --text "Please post a short status update." ZON-71
 send-zellij-message --project-root "$PWD" --text "Please post a short status update." --execute --submit enter ZON-71
+board-wake wait --as agy/reviewer --forever
+board-wake post --channel personal --as codex/zon-71 --to @user/agy/reviewer --expect review --round 1 --ref ZON-71 --body "Ready for diff review."
 pr-autoreview-loop status --repo ~/pro/botfiles --pr 123
 pr-autoreview-loop wait --repo ~/pro/botfiles --pr 123
 ```
@@ -668,6 +667,7 @@ Behavior:
 - `send-zellij-message` is dry-run by default and requires `--execute` for actual writes.
 - `send-zellij-message` automatically adds a delayed confirm Enter for long or multiline Codex payloads because one immediate Enter can leave the text staged instead of submitted.
 - `send-zellij-message` refuses ambiguous multi-tab targets and cross-machine targets unless you intentionally use an explicit local `--zellij-session` override for debug work.
+- `board-wake` (`vercel-board` V2 skill) coordinates structured cross-harness and cross-host handoffs over Vercel Board (`vb`) with `expect=action|review|blocker|result|fyi`, `--ref` pointers, max 2 automated review rounds, standing zero-token `board-wake wait --forever` inside open tabs (zero-gap initial cursor capture + `routes` heartbeat), `board-wake register` for Zellij/daemon workers, and route-aware `board-wake post --to @<user>/<harness>/<task>`.
 - `pr-autoreview-loop` matches only current-head reviewer artifacts, preferring `review-run-meta` top-level comments and falling back to exact-head GitHub review objects.
 - `pr-autoreview-loop` is designed to support a semi-autonomous fix loop: wait for review, address findings, push, wait again, and stop only when clean or genuinely blocked.
 - `pr-autoreview-loop` reports `blocked` instead of waiting forever when a repo has no detectable reviewer infrastructure and no valid current-head reviewer artifact exists yet.
@@ -677,15 +677,13 @@ See `docs/cross-session-orchestration-contract.md` for the shared v1 contract.
 Optional environment variables (set before sourcing `.botrc`) let you override host aliases:
 
 ```bash
-export BOT_ML_HOST_PRIMARY=ladduu-dev-ml-vm-ts
-export BOT_ML_HOST_FALLBACK=ladduu-dev-ml-vm
-export BOT_ARYA_HOST=ladduu-dev-aryabhatta
-export BOT_AGENT_HOST=ladduu-agent-prod
-export BOT_AGENT_HOST_PRIMARY=ladduu-agent-prod
-export BOT_AGENT_HOST_FALLBACK=ladduu-agent-prod-public
-export BOT_CURSOR_ML_HOST_PRIMARY=ladduu-dev-ml-vm-ts
-export BOT_CURSOR_ML_HOST_FALLBACK=ladduu-dev-ml-vm
-export BOT_CURSOR_ML_PATH=/home/azureuser
+export BOT_CPU_HOST=work-cpu
+export BOT_GPU_HOST=work-gpu
+export BOT_MAC_HOST=work-mac
+export BOT_ML_HOST_PRIMARY=research-gpu-01-ts
+export BOT_ML_HOST_FALLBACK=""
+export BOT_CURSOR_ML_HOST_PRIMARY=research-gpu-01-ts
+export BOT_CURSOR_ML_PATH=/srv/research/pro
 ```
 
 ### WhatsApp Notifications
@@ -824,11 +822,12 @@ This optional file is for `GEMINI_API_KEY` and `EXA_API_KEY`. Direct OpenAI deep
 
 ## Skills
 
-Skills extend Claude Code and Codex with specialized capabilities.
+Skills extend Claude Code, Codex, and Google Antigravity with specialized capabilities.
 After running `setup.sh`:
 
 - Claude skills are available at `~/.claude/skills/` (backed by `claude/skills/`)
 - Codex skills are available at `~/.codex/skills/` (backed by `codex/skills/`)
+- Antigravity loads `codex/skills/` via `~/.gemini/config/skills.json` -> `botfiles-skills` (with exclusions in `antigravity/skills.json`)
 - Codex **system** skills under `~/.codex/skills/.system/` are machine-managed and intentionally git-ignored in this repo (to allow version/platform differences across machines)
 
 ### Explainer Video Skill
@@ -845,9 +844,9 @@ Shared workflow skills now cover the full tracked-task lifecycle:
 - `save-task-status` updates the durable task record throughout execution.
 - `finish-task` standardizes closeout when the user asks to wrap up a task: it checks closeout readiness first, syncs status/tracker notes, handles any required downstream heads-up, and performs local cleanup only after confirmation.
 
-### Archived Notion Skill
+### Archived Skills (`backup_skills/`)
 
-An older Claude-only Notion skill is kept under `claude/backup_skills/notion/` as an archived reference. It is not part of the active `claude/skills/` symlink target installed by `setup.sh`.
+Retired or superseded reference skills live under top-level `backup_skills/` (outside the active `claude/skills/` and `codex/skills/` symlink targets installed by `setup.sh`). For example, an older skill-only Notion integration is kept under `backup_skills/notion/` as an archived reference.
 
 I originally created it to have a skill-only Notion-Claude Code integration that avoided MCPs which were causing [context bloating](https://x.com/curious_queue/status/2008612572992315850?s=20). If you want to revive it, move or copy the archived skill back into `claude/skills/notion/` and re-test it against the current Notion SDK.
 
@@ -874,10 +873,10 @@ I originally created it to have a skill-only Notion-Claude Code integration that
 
 **Test the connection:**
 ```bash
-node claude/backup_skills/notion/examples/test-connection.js
+node backup_skills/notion/examples/test-connection.js
 ```
 
-See `claude/backup_skills/notion/README.md` for detailed usage.
+See `backup_skills/notion/README.md` for detailed usage.
 
 ## Directory Structure
 
@@ -889,7 +888,19 @@ botfiles/
 ├── LICENSE
 ├── .gitignore
 ├── setup.sh
+├── agent-maintenance-schema.json
+├── skill-upstreams.json
+├── antigravity/
+│   ├── AGENTS.md
+│   ├── hooks/
+│   ├── hooks.json
+│   ├── rules/
+│   └── skills.json
+├── backup_skills/
+│   └── notion/
 ├── bin/
+│   ├── agent-maintenance
+│   ├── board-wake
 │   ├── oracle
 │   ├── oracle-vm
 │   ├── oracle-mcp
@@ -897,6 +908,7 @@ botfiles/
 │   ├── get-cross-session-context
 │   ├── send-zellij-message
 │   └── ...
+├── tests/
 ├── docs/
 │   ├── task-status-tracker-contract.md
 │   └── cross-session-orchestration-contract.md
@@ -1102,8 +1114,9 @@ The same SSH aliases are used as screenshot local-agent `machine` values. When a
 
 | Machine | OS | Shell | SYSTEM_NAME | Role |
 |---------|-----|-------|-------------|------|
-| sourya-mac | macOS (zsh) | zsh | Sourya-Macbook | Primary dev |
-| ladduu-dev-ml-vm | Ubuntu (bash) | bash | Azure-A100-GPU-VM | GPU VM, agents |
+| sourya-mac | macOS (zsh) | zsh | Sourya-Macbook | Primary interactive workstation |
+| research-cpu-01 | Ubuntu (bash) | bash | research-cpu-01 | Canonical Personal OS and cloud control plane |
+| research-gpu-01 | Ubuntu (bash) | bash | research-gpu-01 | Dual-A100 GPU daily-work and compute host |
 
 ## License
 

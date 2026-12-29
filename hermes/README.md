@@ -12,12 +12,12 @@ Conventions:
 - only public-safe reusable workflow artifacts belong here
 - keep secrets and private runtime values out of this tree
 - prefer Hermes-native skills that reuse shared task/status contracts rather than copying Codex/Claude behavior verbatim
-- keep task/artifact/status skills agent-agnostic where possible so Hermes, Codex, and Claude Code can share filesystem contracts
+- keep task/artifact/status skills agent-agnostic where possible so Hermes, Codex, Claude Code, and Antigravity can share filesystem and Vercel Board (`board-wake`) contracts
 
 Layout:
-- `skills/` — shared Hermes skills
-- `docs/` — Hermes-specific workflow docs/contracts
-- `templates/` — reusable public-safe templates
+- `skills/` - shared Hermes skills
+- `docs/` - Hermes-specific workflow docs/contracts
+- `templates/` - reusable public-safe templates
 
 Initial scope:
 - continue-task

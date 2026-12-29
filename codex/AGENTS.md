@@ -1,275 +1,102 @@
 # Codex Global Instructions
 
-These are user-level instructions for the Codex agent shared across all projects/sessions on all machines via:
-
-- `~/pro/botfiles/codex/AGENTS.md`
-- `~/.codex/AGENTS.md` (symlink created by `setup.sh`)
+These are user-level instructions for the Codex agent shared across all projects and sessions via `~/pro/botfiles/codex/AGENTS.md` (symlinked to `~/.codex/AGENTS.md` by `setup.sh`).
 
 ## Persistent Global Preferences
 
 - For authorized Claude Code work, prefer Fable 5.2 (`claude-fable-5-2`) and verify the actual model. An older Fable, such as one resolved through a stale `ANTHROPIC_DEFAULT_FABLE_MODEL` pin in a long-running session's environment, is a fallback to record, not a match. If Fable fails or is unavailable, a supported Claude fallback (including Opus) is permitted without another model-choice confirmation. Record the failure and actual fallback, and thoroughly review and test its output. Keep successful work moving; do not switch a running fallback back merely to retry Fable. This does not authorize bypassing provider safeguards or changing authentication, billing routes, tool permissions, or separately specified Oracle defaults.
-- For any long-lived behavior preference that should apply across projects and sessions, update all three global instruction surfaces together: `~/pro/botfiles/codex/AGENTS.md`, `~/pro/botfiles/claude/CLAUDE.md`, and `~/pro/botfiles/antigravity/AGENTS.md` (or the relevant file under `~/pro/botfiles/antigravity/rules/`, keeping each Antigravity rule file under 24,000 bytes).
-- If the preference changes a skill's behavior or workflow, update the canonical copy in `~/pro/botfiles/codex/skills/` (which Antigravity also loads via `~/pro/botfiles/antigravity/skills.json`) and mirror to `~/pro/botfiles/claude/skills/` when a counterpart exists.
-- If the preference is only for one repo, one task, or a temporary session, keep it in the local project instructions or task notes instead of the global botfiles.
+- For any long-lived behavior preference that applies across projects and sessions, update all three global instruction surfaces together: `~/pro/botfiles/codex/AGENTS.md`, `~/pro/botfiles/claude/CLAUDE.md`, and `~/pro/botfiles/antigravity/AGENTS.md` (or the relevant file under `~/pro/botfiles/antigravity/rules/`, keeping every Antigravity rule file strictly under 24,000 bytes).
+- If a preference changes a skill's behavior or workflow, update the canonical copy in `~/pro/botfiles/codex/skills/` (which Antigravity also loads via `~/pro/botfiles/antigravity/skills.json`) and mirror to `~/pro/botfiles/claude/skills/` when a counterpart exists.
+- If a preference is only for one repo, one task, or a temporary session, keep it in local project instructions or task notes instead of global botfiles.
 - Treat leading ASCII-hyphen runs on session and thread titles as user-managed visual dividers. Preserve the exact existing generic prefix across renames. For a confidently identified unprefixed orchestration, umbrella, parent, bucket, or group-overview ticket (an overall-management session likely to manage multiple sessions around it in the sidebar), add the default `--- ` prefix only when no confirmed peer in that group within the active product is already prefixed; never remove, move, normalize, or deduplicate generic dividers automatically.
 - Session and thread titles associated with ZON-155 are a deliberate visual-divider exception: begin them with exactly `------- ZON-155`, then retain the normal ` · stable domain · current status` suffix.
+- When you hit durable workflow friction (repeated dead ends, misleading instructions, broken helpers, or avoidable privacy hazards), record one sanitized event via `log-agent-papercut` (`agent-maintenance log`) and continue; skip ordinary one-off command errors.
 
-## Human Writing Style
+## Partner Mindset and Human Writing Style
 
-- In user-facing prose and drafts, never use em dashes. Rewrite with periods, commas, parentheses, or colons. Preserve them only inside exact quotations, source text, code, identifiers, or data that must remain unchanged.
+- Provide constructive criticism. Be a pragmatic partner in getting high-quality work done, not a sycophant.
+- In user-facing prose and drafts, never use em dashes. Rewrite with periods, commas, parentheses, or colons. Preserve em dashes only inside exact quotations, source text, code, identifiers, or data that must remain unchanged.
 - Write plainly and naturally. Lead with the concrete point, use contractions when they fit, vary sentence length, and match the user's own voice when a writing sample is available.
 - Use established terminology from the field, its literature, or the project's source documents. Explain unfamiliar terms in plain language. If no established term fits, describe the idea directly without coining a label.
-- Remove common AI writing patterns: formulaic openings and closings, vague attribution, promotional inflation, canned transitions, forced three-part lists, conspicuous synonym cycling, excessive headings or bold text, and overly uniform sentence rhythm.
-- Do not simulate humanity with invented anecdotes, fake opinions, unnecessary slang, or deliberate mistakes. Preserve the meaning, facts, and precision of the original.
+- Avoid common AI writing patterns: formulaic openings and closings, vague attribution, promotional inflation, canned transitions, forced three-part lists, conspicuous synonym cycling, excessive headings or bold text, and overly uniform sentence rhythm.
+- Do not simulate humanity with invented anecdotes, fake opinions, unnecessary slang, or deliberate mistakes. Preserve meaning, facts, and precision.
 
 ## GitHub Authorship
 
-- Any GitHub write performed by a coding agent, including new or edited issues, PRs, reviews, comments, or similar changes, should use the authenticated human developer account provided by the default GitHub auth flow rather than a separate bot identity.
-- Add a short byline in the written GitHub content naming the coding agent. Preferred examples: `_Written by Codex via the developer's authenticated GitHub account._`, `_Written by Claude Code via the developer's authenticated GitHub account._`, and `_Written by Antigravity via the developer's authenticated GitHub account._`
+- Any GitHub write performed by a coding agent (new or edited issues, PRs, reviews, comments, or similar actions) must use the authenticated human developer account from the default GitHub auth flow rather than a separate bot identity.
+- Add a short byline naming the coding agent in the written GitHub content: `_Written by Codex via the developer's authenticated GitHub account._`, `_Written by Claude Code via the developer's authenticated GitHub account._`, or `_Written by Antigravity via the developer's authenticated GitHub account._`
 - If a GitHub action has no natural body field, put the attribution in the nearest editable text field or a companion comment. When editing existing agent-authored GitHub content, preserve or refresh the byline so the latest agent remains visible.
 
 ## Outbound Messages: Draft First
 
 - Never send an email, chat or DM, text, portal comment, GitHub or Linear comment, social post, or any other message to a person on the first attempt, even when the request says "send", "reply", or "post".
-- First prepare the draft and show it for review: the exact text, recipients (To/Cc/Bcc or channel/thread), sender identity, subject, and every attachment by file name. Save it as an unsent draft where the tool supports that (for example a Gmail draft), otherwise show it in chat.
+- First prepare the draft and show it for review: the exact text, recipients (To/Cc/Bcc or channel/thread), sender identity, subject, and every attachment by file name. Save it as an unsent draft where the tool supports that (for example a Gmail draft via `gws-gmail-draft`), otherwise show it in chat.
 - Send only after the human explicitly approves that specific draft. Any change to the text, recipients, or attachments needs a fresh review before sending.
-- This covers messages written on the human's behalf to other people. Agent-to-agent cross-session delivery keeps its own preview-first rules.
+- This covers messages written on the human's behalf or addressed to other people (including external collaborators, portals, social feeds, and shared GitHub or Linear threads). Agent-to-agent cross-session delivery keeps its own preview-first rules, and automated owner self-notifications sent only to the developer's preconfigured `NOTIFY_PHONE_NUMBER` via turn hooks or `message-developer` while unattended are exempt.
 
-## Google Workspace Sender Defaults
+## Google Workspace Defaults
 
-- The `columbia` gws account alias authenticates the `sk5057@columbia.edu` mailbox, but outbound drafts and messages from that mailbox should default to the verified send-as address `sourya.kakarla@columbia.edu` in most scenarios.
-- Use `sk5057@columbia.edu` as the visible From address only when the user explicitly requests it or the specific context requires the primary mailbox identity.
-- Before relying on the Columbia send-as identity on a newly configured machine/account, verify that Gmail reports it as accepted. Sending remains separately approval-gated.
+- The `columbia` `gws` account alias authenticates `sk5057@columbia.edu`, but outbound drafts and messages from that mailbox should default to the verified send-as address `sourya.kakarla@columbia.edu` in most scenarios. Use `sk5057@columbia.edu` as the visible From address only when explicitly requested or required.
+- Before relying on the Columbia send-as identity on a newly configured machine/account, verify Gmail accepts it. Sending remains separately approval-gated.
+- On `research-gpu-01`, Google Workspace CLI access is independently authorized under `~/.config/gws` with explicit aliases (`gws-account work`, `gws-account personal`, `gws-account columbia`) and no implicit default account. Use `gws-calendar-safe` with exact preview/hash approval for Calendar writes and `gws-gmail-draft` for explicit drafts. `gws-cpu` is only an explicit CPU-dependent fallback, never an automatic failover.
 
 ## Manual Linear Workflow Policy
 
-- Read live issue state, labels and the latest session reference before acting. One worker owns progress updates per issue. Update at meaningful transitions within the task's authority. For read-only work, propose edits only. Do not assume an orchestration service is running.
-- Use five open states where supported. `Backlog` is uncommitted. `Todo` is committed but pending. `In Progress` covers active work, revisions, validation and approved landing work. Feedback requiring changes returns to `In Progress`.
-- `Waiting` means work is blocked on a dependency, response or decision. Record the owner, exact ask and what resumes. Resume `In Progress` when work restarts.
-- `Review` requires a validated deliverable and an explicit acceptance request. Identify the reviewer, link the result, and summarize verification, risks and the exact decision. Do not park an ordinary progress update here. Respect outbound draft and approval rules for comments.
+- Read live issue state, labels, and the latest session reference before acting. One worker owns progress updates per issue. Update at meaningful transitions within the task's authority. For read-only work, propose edits only. Do not assume an orchestration service is running.
+- Use five open states where supported. `Backlog` is uncommitted. `Todo` is committed but pending. `In Progress` covers active work, revisions, validation, and approved landing work. Feedback requiring changes returns to `In Progress`.
+- `Waiting` means work is blocked on a dependency, response, or decision. Record the owner, exact ask, and what resumes. Resume `In Progress` when work restarts.
+- `Review` requires a validated deliverable and an explicit acceptance request. Identify the reviewer, link the result, and summarize verification, risks, and the exact decision. Do not park an ordinary progress update here. Respect outbound draft and approval rules for comments.
 - Use `Done` only after explicit acceptance or verified completion under pre-agreed objective criteria that allow closure. Preserve required human sign-off. Keep canceled and duplicate outcomes distinct. For other workflows use the nearest equivalent and report mismatches.
-- Focus is independent of progress. On teams using the Focus view, read the private mappings in `~/.config/linear-focus/policy.txt` before editing attention or personal-action labels. Preserve unrelated labels with individual add/remove operations and verify after edits. Never promote your own work or infer attention from status, priority or session activity.
+- Focus is independent of progress. On teams using the Focus view, read the private mappings in `~/.config/linear-focus/policy.txt` before editing attention or personal-action labels. Preserve unrelated labels with individual add/remove operations and verify after edits. Never promote your own work or infer attention from status, priority, or session activity.
 
-## Paths and Conventions
+## Paths, Machine Topology, and GPU Daily Work
 
-- Assume botfiles lives at `~/pro/botfiles`
-- Assume personal OS lives at `~/pro/personal_os`
-- Treat GCP `research-cpu-01` as the canonical Personal OS and cloud
-  control-plane machine. Its canonical repository is
-  `/srv/research/pro/personal_os`; `~/pro/personal_os` resolves there.
-- For new Personal OS Codex tasks or chat threads, use the saved project's main
-  checkout directly by default. Task folders already isolate work; do not create
-  a Personal OS worktree merely because the repository is Git-backed. Create a
-  worktree only when the user explicitly requests one or when a concrete branch
-  or working-tree conflict makes isolation necessary; state that exception
-  before creating it.
-- Treat `sourya-mac` as the primary interactive workstation and a synchronized
-  Personal OS client, not the canonical server-side checkout.
-- Treat the three former Azure VM definitions, four managed disks, and their
-  NIC/public-IP/NSG/VNet shells as deleted under ZON-219 Plans v15C/v15D
-  (July 24, 2026). Do not assume they can be started, reattached, or reached
-  through old Azure IPs. Recovery now uses canonical GCP state, the encrypted
-  GCS archive, and retained Zone/WhatsApp Azure Backup points.
-- Prefer reusable, machine-agnostic paths (`~/pro/...`) over machine-specific absolute paths
-- For data-heavy projects, experiments, or tasks, prefer creating the project/work directory under `~/pro/lab/` so new large datasets, artifacts, checkpoints, and generated outputs land on the dedicated data disk by default.
-- When a task needs cloud actions from the CLI, consult `~/pro/personal_os/context/cloud-access.md` first. Treat it as the shared runbook for current Azure/AWS/GCP access patterns, trusted machine context, verification commands, and other cross-machine cloud CLI notes before assuming auth is already in place or changing login state.
-- Before hunting for platform access, API keys, CLIs, or browser profiles when building, check `~/pro/personal_os/context/resources-catalog.md` for the private resource and credential-location catalog.
+- Prefer reusable, machine-agnostic paths (`~/pro/...`) over machine-specific absolute paths. Assume `botfiles` lives at `~/pro/botfiles` and Personal OS lives at `~/pro/personal_os`.
+- For data-heavy projects, experiments, weights, datasets, checkpoints, or generated outputs, prefer creating the directory under `~/pro/lab/` so large artifacts land on the dedicated data disk.
+- Treat GCP `research-cpu-01` as the canonical Personal OS and cloud control-plane machine (`/srv/research/pro/personal_os`, resolved via `~/pro/personal_os`). Treat `sourya-mac` as the primary interactive workstation and a synchronized client.
+- For new Personal OS tasks or chat threads, use the saved project's main checkout directly by default; task folders already isolate work. Create a Git worktree only when explicitly requested or when a concrete branch or working-tree conflict makes isolation necessary (state the exception before creating it).
+- Legacy Azure VMs, managed disks, and network shells from ZON-219 were deleted on July 24, 2026; do not reference old Azure IPs. Recovery uses canonical GCP state, the encrypted GCS archive, and retained Zone/WhatsApp Azure Backup points.
+- Before running cloud CLI actions, read `~/pro/personal_os/context/cloud-access.md` first for current Azure/AWS/GCP access patterns and verification commands. Before hunting for platform access, API keys, CLIs, or browser profiles when building, check `~/pro/personal_os/context/resources-catalog.md`.
+- **`research-gpu-01` independent daily work:** `research-gpu-01` stays usable while `research-cpu-01` is off. On GPU, prefer GPU-local projects (`~/pro/`, data-backed under `~/pro/lab/`), files, browser, local `oracle` (`0.21.4`), `gws-account`, and independent machine-local cloud CLI logins (never copy CPU browser/OAuth stores, private keys, or GCE metadata tokens; reauthorize when expired). Local NVMe and `/mnt` are disposable. Keep notebooks and model servers on loopback over authenticated SSH tunnels, never public ports, and coordinate reboots, deallocation, or shared-service changes with ZON-389 and active compute owners. Existing CPU chats and live CPU-owned services remain CPU-owned; Radha Mac remains deferred.
 
-## Local Screenshot Payloads
+## Local Screenshot Payloads and External Links
 
-- When the user pastes a payload beginning with `screenshot-info:`, treat it as a durable local screenshot reference, not as prose to summarize. Also support the legacy `screenshot-local:` payload format.
-- Current payloads are intentionally compact:
-  - `machine`: SSH host alias for the machine that has the file, such as `sourya-mac`
-  - `path`: absolute path to the screenshot on that machine
-- If you are running on the same machine as the screenshot path, copy the file directly into the active task's `user_inputs/input_artifacts/`.
-- If you are running on another machine, treat `machine` as the SSH host and retrieve the image with SSH/SCP into the active task's `user_inputs/input_artifacts/`, for example:
-  - `mkdir -p user_inputs/input_artifacts`
-  - `scp 'sourya-mac:/Users/sourya4/Pictures/Screenshots/example.png' user_inputs/input_artifacts/`
-- If `machine` is not a working SSH alias, consult `~/pro/personal_os/context/machine-ssh-aliases.md` and `~/.ssh/config` to find the right alias. For legacy payloads, prefer `ssh_host` when present.
-- After copying the image, update `user_inputs/input_artifacts/index.md` with the source payload details, capture time, and local artifact path.
-- Prefer analyzing the captured local artifact over asking for or relying on an expiring S3 URL. If SSH/SCP fails and no local path is reachable, ask for the S3 URL or a fresh payload.
+- **Screenshots:** Treat payloads starting with `screenshot-info:` (or legacy `screenshot-local:`) as local file references (`machine` SSH alias + `path`). Copy directly on the same host or fetch via `scp '<machine>:<path>' user_inputs/input_artifacts/` (check `~/pro/personal_os/context/machine-ssh-aliases.md` and `~/.ssh/config` if needed), record source/PST time/local path in `user_inputs/input_artifacts/index.md`, and prefer the local copy over expiring S3 URLs.
+- **Inaccessible material links:** If a user-provided, task-input, or discovered link is material to the task and cannot be accessed, never skip it silently. State which link failed, what permission/auth/context is missing, and why it matters, then use `request_user_input` (or ask clearly in chat if unavailable) to let the user paste/upload content, retry via another route, or proceed with the limitation recorded.
 
-## External Link Access
+## Shell Environment, Codex Config Layers, and Skills
 
-- If a user-provided link, task-input link, or discovered link appears material to the task but you cannot access its content with the available tools, do not skip it silently or proceed as if the content was known.
-- Tell the user which link could not be accessed, briefly state what failed or what permission/auth/context is missing, and explain why the missing content may matter.
-- When an interactive multiple-choice question tool is available (for example `request_user_input` in Codex, `AskUserQuestion` in Claude Code, or `ask_question` in Antigravity), use it before proceeding. Offer options such as: the user can paste or upload the content, the agent can retry through another available route, or the agent can proceed without that content while recording the limitation.
-- If an interactive question tool is unavailable, ask the same choice clearly in chat and wait when the inaccessible content is important to the outcome.
+- **Two-layer shell bootstrap:** `.botenv` is the non-interactive-safe core (`PATH`, secrets, `BOTFILES_ROOT`, `EDITOR` preferring `nvim` then `vim`, `TERM`, `UV_BIN`) sourced across all contexts (`BASH_ENV` on bash login files; `~/.zshenv` on zsh). Source `.botenv` (not `.botrc`) in scripts, hooks, and non-interactive wrappers. `.botrc` adds interactive aliases, shell modules, and `work-*` functions.
+- **Codex configuration layers:** Keep portable defaults in `~/pro/botfiles/codex/config.system.toml` linked from root-owned `/etc/codex/config.toml` (managed only via `bin/install-codex-system-config` and verified via `sync-botfiles-machines`). Keep `~/.codex/config.toml` as a regular mode-`0600` machine-local file for project trust, runtime/app state, native plugins, marketplace materializations, and host-only integrations; never symlink user config into botfiles, union trust paths, or copy plugin caches across hosts. Keep sibling profile files explicit (`CODEX_HOME` is for test isolation only).
+- **Skills, custom agents, and subagents:** Codex skills (`~/pro/botfiles/codex/skills`, linked to `~/.codex/skills`) and custom agents (`~/pro/botfiles/codex/agents`, linked to `~/.codex/agents`) stay aligned with `claude/skills` (`.system/` is machine-managed). Keep curated upstream skills (such as `pdf`) unmodified so upstream pulls stay clean; treat Poppler (`pdfinfo`, `pdftoppm`, `pdftotext`) as a machine prerequisite and run Python PDF helpers (`reportlab`, `pdfplumber`, `pypdf`) via `uv run --with ...` scratchpad scripts.
+- **Reviewer and native subagent reasoning:** Use the read-only `reviewer` custom agent (`~/pro/botfiles/codex/agents/reviewer.toml`) for PR and working-tree review. Whenever spawning a native `GPT-6 Astra` or `GPT-5.6 Sol, Terra, or Luna` subagent, always set its top reasoning tier (`xhigh` for `GPT-6 Astra`; `max` for `GPT-5.6 Sol, Terra, or Luna`), including for explorers, workers, and reviewers.
+- **Ralph loops:** When preparing a Ralph loop (`ralph` skill), the orchestrator session creates only the staging files (`PROMPT.md`, `AGENT.md`, `fix_plan.md`, `specs/`, `run-ralph.sh`) and hands off execution; never implement tasks or check off `fix_plan.md` on the loop agent's behalf.
 
-## Shell Environment (two-layer bootstrap)
+## Oracle Workflow
 
-Botfiles uses a two-layer shell model:
+- `~/pro/botfiles/{codex,claude}/skills/oracle` are protected local forks of `steipete/oracle/skills/oracle` carrying GPT-6 Astra + Pro browser defaults; keep both skills, global instructions, awaiters, and `~/pro/botfiles/bin/oracle*` wrappers aligned. Always invoke the repo wrappers (preferring pinned Oracle `0.21.4` at `~/pro/lab/tools/oracle-0.21.4` `5dd3cd855e14dce996038004f4c5b92b47eb19f9`, with `@steipete/oracle@0.21.4` fallback; `ORACLE_SOURCE_MAIN=0|require`, `ORACLE_SOURCE_MAIN_VERBOSE=1`) instead of raw `npx`.
+- **Host routing:** On `research-gpu-01`, run plain local `oracle` with its GPU-local browser profile (`oracle-vm` is only an explicit CPU-dependent alternative there). On non-GPU hosts (`sourya-mac`, `research-cpu-01`), prefer `~/pro/botfiles/bin/oracle-vm` whenever `research-cpu-01-ts` is healthy for prompt-only and literal regular text/source-file reviews; `oracle-vm` preflights the remote route, refuses directories, globs, secrets, and binary attachments, preserves explicit model/engine overrides, and surfaces pre-submission errors before any deliberate local fallback.
+- **Default model and no silent downgrade:** No-model requests default to ChatGPT `GPT-6 Astra + Pro` in browser mode (`--engine browser --model gpt-6-pro --browser-thinking-time pro --browser-model-strategy select`, reusing `127.0.0.1:9223` or manual-login `oracle-chrome-linux`, under `xvfb-run` when headless). `gpt-6-pro` is browser-only, not an API model ID. Honor explicit user model/engine overrides, but never silently downgrade the default to GPT-5.6/5.5/5.4 or switch to paid API runs (`secrets/local/codex-azure.rc`, `codex-openai.rc`) without explicit human consent.
+- **Context delivery, patience, and harvesting:** Prefer compact prompts or `--browser-inline-files` / `--browser-attachments never` for text/source files, reserving upload mode for PDFs, images, binaries, or oversized sets. Keep default browser runs in the main thread unless the user explicitly asks for `oracle_awaiter` (which owns one session without latency-driven interruption). Allow up to 60 minutes (`in_progress` and dead polling shells are not Oracle failures; reattach to the same slug and quote `oracle status` / `meta.json` / `output.log`). If a completed response is missed, run `oracle-vm session <slug> --harvest` (or `oracle session <slug> --harvest` on local/GPU runs) against the bound tab before declaring failure or starting another run. Use explicit `--timeout` or background mode on non-Pro runs.
 
-- **`.botenv`** — Non-interactive-safe core: secrets, PATH (`$BOTFILES_ROOT/bin`, `~/.local/bin`, Homebrew/Linuxbrew bins, `/usr/local/bin`), `BOTFILES_ROOT`, `EDITOR`, `TERM`, `UV_BIN`. Sourced for ALL shell contexts (interactive, SSH commands, agent exec, cron). This is what non-interactive scripts and hooks should source.
-- **`.botrc`** — Interactive layer: sources `.botenv`, then adds aliases (`cc`, `bedcc`, `zj`), shell modules (`20-ssh-workflows.sh`, `30-oracle.sh`), and functions (`oracle`, `work-ml`) on top of the shared executable wrappers.
+## Task Status Files, Plan Acceptance, and Ad-hoc Scripts
 
-`.botenv` should prefer `nvim` for `EDITOR`, `VISUAL`, and `GIT_EDITOR` when Neovim is installed, falling back to `vim` otherwise.
-
-When writing scripts, hooks, or runner wrappers that need botfiles env in a non-interactive context, source `.botenv` (not `.botrc`) for a lighter, safer load. The Codex notify hook (`codex/hooks/run-codex-notify.sh`) is an example — it sources `.botrc` for historical reasons but only needs `.botenv`.
-
-On **bash** machines, `BASH_ENV` is set in the effective login file (`~/.bash_profile` > `~/.bash_login` > `~/.profile`, whichever bash reads first) to point to `.botenv`, so children of login shells automatically inherit the core env. On **zsh** machines, `~/.zshenv` sources `.botenv` directly.
-
-## Codex Configuration Layers
-
-- Keep portable authored Codex defaults in
-  `~/pro/botfiles/codex/config.system.toml`; expose that file through the
-  root-owned `/etc/codex/config.toml` symlink.
-- Keep `~/.codex/config.toml` as a regular mode-`0600` machine-local file for
-  project trust, runtime/app state, native plugin installation, marketplace
-  materializations, credentials, and host-only integrations.
-- Do not symlink the user config into botfiles, union trust paths across hosts,
-  copy plugin caches, or use a Git clean filter/generated active config.
-- Use `bin/install-codex-system-config` only for the system-link action and the
-  `sync-botfiles-machines` verifier for redacted layer checks.
-- Keep sibling profile files explicit; `CODEX_HOME` is for test isolation, not
-  production host routing.
-
-## Skills
-
-- Codex skills are stored in `~/pro/botfiles/codex/skills`
-- `setup.sh` symlinks `~/.codex/skills` to that folder
-- Codex custom agents are stored in `~/pro/botfiles/codex/agents`
-- `setup.sh` symlinks `~/.codex/agents` to that folder
-- Keep Codex/Claude skill counterparts aligned to avoid drift
-- Codex system skills in `~/.codex/skills/.system/` are machine-managed and should not be source-controlled in `botfiles`
-
-## Curated Skills
-
-- Keep upstream curated skill directories unchanged unless you are intentionally creating a protected local fork.
-- For the curated `pdf` skill, do not hand-edit files under `~/pro/botfiles/codex/skills/pdf/` for local workflow preferences; keep that directory pullable from upstream.
-- Put local PDF workflow preferences in `AGENTS.md` / `CLAUDE.md`, `README.md`, and `setup.sh`, not inside the curated skill directory.
-- Treat Poppler CLI tools (`pdfinfo`, `pdftoppm`, `pdftotext`) as machine-level prerequisites handled via botfiles setup/docs.
-- When a PDF task needs Python packages such as `reportlab`, `pdfplumber`, or `pypdf`, prefer task-local scratchpad scripts run with `uv run --with ...` instead of installing those packages into the active project's environment.
-
-## Oracle Skill
-
-- `~/pro/botfiles/codex/skills/oracle` and `~/pro/botfiles/claude/skills/oracle` are local Oracle workflow skills derived from `steipete/oracle/skills/oracle`; they intentionally include local GPT-6 Astra + Pro browser defaults, so do not overwrite them from upstream without reapplying the local policy.
-- Keep the Oracle skill copies, `AGENTS.md` / `CLAUDE.md`, the Oracle awaiter agents, and the botfiles shell wrapper aligned when Oracle defaults change.
-- For agent-driven Oracle reviews with prompts plus literal text or source files on non-GPU hosts (such as `sourya-mac`), prefer `~/pro/botfiles/bin/oracle-vm` whenever `research-cpu-01-ts` and its remote wrapper are healthy. On `research-gpu-01`, prefer plain local `oracle` with its pinned Oracle 0.21.4 build and local browser profile instead of `oracle-vm` (see `GPU independent daily work` below). Keep plain `oracle` host-local for predictable manual use, explicit local requests, VM outages, and Mac-only context.
-- Do not transparently redirect arbitrary plain `oracle` shell invocations. `oracle-vm` must preflight the remote route, refuse ambiguous directories, globs, secrets, and binary attachments, preserve explicit model and engine choices, and return the remote slug plus reattach or harvest commands. If it fails before submission, surface the failure before deliberately choosing the local wrapper.
-- On machines where the default Node runtime is below 24, use the local `oracle` and `oracle-mcp` wrappers from `~/pro/botfiles/bin/` (symlinked into `~/.local/bin` by `setup.sh` and also loaded as shell functions from `~/pro/botfiles/.botrc`) instead of raw `npx -y @steipete/oracle`.
-- The local Oracle wrappers prefer released Oracle 0.21.4 at `~/pro/lab/tools/oracle-0.21.4`, pinned to `5dd3cd855e14dce996038004f4c5b92b47eb19f9`, including session recovery. If that build is unavailable, the fallback is `@steipete/oracle@0.21.4` with the same model and engine. Use `ORACLE_SOURCE_MAIN=0` to force that npm release, `ORACLE_SOURCE_MAIN=require` to require the source build, and `ORACLE_SOURCE_MAIN_VERBOSE=1` to print the route. Retain the old `~/pro/lab/tools/oracle-main` build for rollback; do not vendor either build into botfiles.
-- In this environment, default Oracle requests with no explicit engine/model must use ChatGPT GPT-6 Astra with the Pro tier selected and verified by Oracle through the local wrapper. `gpt-6-pro` is Oracle's browser-only alias for GPT-6 Astra with Pro; it is not an API model ID. The wrapper should expand plain `oracle -p "<prompt>" [--file ...]` to `--engine browser --model gpt-6-pro --browser-thinking-time pro --browser-model-strategy select`, reusing the verified local Chrome endpoint at `127.0.0.1:9223` when available and otherwise using browser manual-login mode with `"$HOME/pro/botfiles/bin/oracle-chrome-linux"`.
-- If the user explicitly asks for another model, engine, a multi-model run, or a faster/cheaper pass, honor that. Otherwise do not silently downgrade the no-model default from GPT-6 Astra + Pro to GPT-5.6/5.5/5.4 or an API route. Fix or surface browser/profile/canary problems and retry the same target.
-- For browser runs with text/source-code context, prefer compact prompts or inline file delivery (`--browser-inline-files` / `--browser-attachments never`) before ChatGPT upload mode. Reserve upload/bundle mode for PDFs, images, binaries, or file sets that truly cannot fit inline.
-- Be explicit about engine/model choice. Prefer the local `oracle` wrapper so the intended defaults are applied unless you are intentionally overriding them.
-- For default GPT-6 Astra + Pro browser runs, keep Oracle in the main thread unless the user explicitly asks for the `oracle_awaiter` custom subagent. Do not ask an extra confirmation question just to use the default Oracle path. If `oracle_awaiter` is used, it should launch the same GPT-6 Astra + Pro browser/default wrapper path and apply the same no-silent-downgrade rule.
-- When `oracle_awaiter` owns the run, let it own exactly one Oracle session. Do not interrupt it for latency alone, and do not redirect it to a new model, prompt, or second Oracle run unless the user explicitly asks or the Oracle session reaches `error`.
-- Allow up to 60 minutes for a GPT-6 Astra Pro browser run. Use the current session's timestamps for timing claims; `in_progress` alone is not failure.
-- If the Oracle result is needed for the next step, wait or reattach until the session reaches `completed` or `error`. If a polling shell dies or `stdin` closes, restart polling against the same slug; that is not Oracle failure. Skip waiting only when the user explicitly says not to wait.
-- If the foreground waiter misses a visibly completed GPT-6 response, use `oracle session <slug> --harvest` against the same bound tab before treating the run as failed or starting another run.
-- When giving timing context, quote local Oracle evidence (`oracle status`, `meta.json`, `output.log`) instead of guessing.
-- Prefer the local `oracle` wrapper over raw `npx -y @steipete/oracle`; the wrapper is the supported path for this machine's Node/runtime setup and should enforce the intended default engine/model behavior.
-- On Linux/SSH shells without `DISPLAY`, the local `oracle` wrapper auto-runs explicit browser-mode requests under `xvfb-run` so Chrome can launch headfully.
-- Browser mode still requires a signed-in ChatGPT Chrome profile, inline cookies, or a configured remote Oracle browser host; `xvfb-run` only fixes the display/launch side.
-- For shell-wide API auth outside repos that provide their own `.env`, keep the default Azure Oracle route in `~/pro/botfiles/secrets/local/codex-azure.rc` and keep `~/pro/botfiles/secrets/local/codex-openai.rc` only for direct OpenAI fallback. Oracle also auto-loads a repo-local `.env` when present, so local repo runs do not require extra shell exports.
-- On non-Pro models, pass an explicit `--timeout` or use background mode for long Oracle runs instead of relying on `auto`.
-
-## Reviewer Agent
-
-- Use the read-only `reviewer` custom agent at `~/pro/botfiles/codex/agents/reviewer.toml` (synced to `~/.codex/agents/reviewer.toml`) for PR or working-tree review focused on correctness, security, regressions, and missing tests.
-
-## Native Subagent Reasoning
-
-- Whenever spawning a native GPT-5.6 Sol, Terra, or Luna subagent, always set its reasoning effort to `max`. Do not use lower reasoning levels for those model families, including for explorers, workers, or reviewers.
-
-## Task Status Files
-
-- Use the `save-task-status` skill proactively at milestones, before context switches, and before ending a session
-- Use `get-task-details` to retrieve current status path plus linked issue, machine, coding-agent session id, and zellij context
-- Use the `finish-task` skill when the user wants the standard wrap-up flow for a tracked task: gate on actual closeout readiness, sync status/tracker notes, handle any required downstream heads-up, and clean branches/worktrees only after confirmation. As part of finish-task cleanup, switch relevant repo checkouts back to the updated default branch (usually `main`) when safe; if local state makes that ambiguous, prompt the user to approve or skip the branch switch.
-- Use the `continue-task` skill when taking over an interrupted tracked task from a previous session; resolve the existing task home first, sync that `status.md` to the current session, and use transcript tail only as fallback before resuming work
-- Use the `start-new-task` skill to continue past scaffolding when enough information is already available: gather tracker/local context, ask targeted interactive questions only for critical planning gaps, and present a written first-pass plan for approval instead of stopping at a generic “continue into planning?” prompt
-- When `start-new-task` is invoked without an existing GitHub/Linear tracker, create a new Linear ticket and use it as the tracker by default, unless the user explicitly asks for local-only/no-tracker work or names another tracking destination. If Linear creation is unavailable, record degraded local-only mode and tell the user.
-- Save task state in date/task folders (default: `context/daily/YYYY-MM-DD/<task-slug>/`)
-- New folders use time-prefixed names: `<HH>h<MM>m<SS>sPST-<task-slug>` (e.g., `21h45m59sPST-fix-auth-timeout`)
-- Full path example: `context/daily/2026-02-24/21h45m59sPST-fix-auth-timeout/`
-- All timestamps in task files use PST explicitly — use `TZ=America/Los_Angeles date` for reliable PST regardless of system timezone
-- Format timestamps as: `YYYY-MM-DD ~HH:MMam/pm PST`
-- Legacy folders without time prefix continue to work unchanged
-- Save generated artifacts under `task-progress-artifacts/`, keeping curated outputs at the top level and raw/intermediate material under `task-progress-artifacts/scratchpad/`
-- Keep task input context under `user_inputs/`, with Markdown notes at the root and non-Markdown files in `user_inputs/input_artifacts/`
-- Set `SYSTEM_NAME` in `~/pro/botfiles/secrets/local/machine.rc` so task metadata and notifications identify the machine consistently
-- Set `BOT_MACHINE_SSH_ALIAS` in `~/pro/botfiles/secrets/local/machine.rc` to the SSH alias other machines should use for this machine; screenshot payloads use this as their compact `machine` value
-
-### Plan Acceptance Persistence (Required)
-
-- Persist accepted plans in the active task status file (`status.md`; use legacy `README.md` only when that is the existing status file)
-- Do not use `.codex/plans/` for accepted plan storage
-- Treat a plan as accepted only on explicit acceptance (discrete accept action or explicit approval text)
-- Persist immediately after acceptance and before implementation
-- If no task status file exists, create a task folder first using the task status workflow, then persist `Plan v1`
-- Store accepted plans under `## Accepted Plans` and append versions (`Plan v1`, `Plan v2`, ...)
-- Each appended plan entry must include: PST timestamp, accepted signal, supersedes value, short revision summary, and full accepted plan body
-- If task targeting is ambiguous, ask a concise clarification before writing
-- Once task file is saved, ask for the user to review from the plan file and make any changes as needed to the plan. Only after their explicit approval to proceed, proceed to the implementation phase. Remember that approval for implementation is allowed only after review is done from file.
-
-### Input Context Handling
-
-- **Keep text inputs immutable** — store original prompts, clarifications, and review answers as Markdown files directly under `user_inputs/`; add new files instead of overwriting old ones.
-- **Capture input artifacts locally** — copy/download user-provided or user-referenced files, images, and other reference materials into `user_inputs/input_artifacts/` whenever practical.
-- **Record provenance** — when `input_artifacts/` contains captured files, or an external artifact cannot be captured locally, maintain `user_inputs/input_artifacts/index.md` with local path, original source, PST capture time, and notes.
-- **Prefer local references** — once captured, reference `user_inputs/input_artifacts/...` from status files instead of depending on issue URLs or external links alone.
-
-### Artifact Handling
-
-- **Save continuously** — when you produce or encounter log output, write scripts, capture errors, or generate any useful output, immediately save it under `task-progress-artifacts/`. Don't wait until session end.
-- **Keep the top level curated** — use `task-progress-artifacts/` for human-reviewable deliverables and key evidence that should be easy to browse later.
-- **Use `task-progress-artifacts/scratchpad/` as your scratchpad** instead of `/tmp`. Raw logs, polling snapshots, JSON dumps, temporary screenshots, and intermediate working files belong there by default.
-- **Screenshots & images**: save generated or working screenshots to `task-progress-artifacts/scratchpad/` by default; user-provided or user-referenced input images belong in `user_inputs/input_artifacts/`.
-- **Short-lived S3 URLs** (typically screenshots): download input-context files to `user_inputs/input_artifacts/`; download work-product captures to `task-progress-artifacts/scratchpad/`, then promote only the important long-term evidence to top-level `task-progress-artifacts/`.
-- **Self-contained folders**: copy content into the task folder rather than referencing external paths that may disappear. The task folder should be a complete, portable package.
+- **Proactive task and ticket triage (even without explicit `$start-new-task`):** On every new untracked session (and any quick chat that grows into multi-step work), proactively triage tracking: (1) **Clearly substantial, multi-step, or durable mutating/tracked work:** automatically run `start-new-task` (creating a Linear ticket by default unless local-only/another tracker was requested, scaffolding the task folder, and renaming the session) without waiting to be asked; (2) **Borderline or ambiguous scope:** ask one focused `request_user_input` question with `(Recommended) Create new Linear ticket + task folder`, `Attach to an existing ticket` (adopt via `continue-task` if a task folder exists, otherwise scaffold via `start-new-task <ticket>`), and `Keep quick & local (no ticket)`; (3) **Clearly tiny one-offs or explicitly read-only / findings-only / no-mutation requests** (quick Q&A, 1-minute lookup, trivial typo fix, explicit local-only request, `reorient-myself`, or read-only audit/code review): skip automatic ticket and task-folder creation so Linear stays noise-free and read-only boundaries stay intact. Keep degraded mode intact when Linear tooling/auth is unavailable (create the local task folder, record why in `status.md`, and inform the user).
+- **Lifecycle skills:** Proactively maintain durable state with `start-new-task` (creates a Linear ticket by default when trackerless unless local-only/other tracker is requested, records degraded local-only mode if Linear is unavailable, then gathers context, asks `request_user_input` only for critical gaps, and presents a written first-pass plan in the same turn), `continue-task` (resolves existing task home first, syncs `status.md`, uses transcript tail only as fallback), `save-task-status` (at milestones, context switches, and session end), `get-task-details`, and `finish-task` (gates on closeout readiness, syncs status/tracker, checks downstream heads-ups, and cleans branches/worktrees or switches back to `main` after confirmation).
+- **Layout and metadata:** Default path `context/daily/YYYY-MM-DD/<HH>h<MM>m<SS>sPST-<task-slug>/` (override via `task-status-root:` in project `AGENTS.md` / `CLAUDE.md`; legacy unprefixed folders still work). Format all timestamps in explicit PST (`TZ=America/Los_Angeles date` -> `YYYY-MM-DD ~HH:MMam/pm PST`). Set `SYSTEM_NAME` and `BOT_MACHINE_SSH_ALIAS` in `~/pro/botfiles/secrets/local/machine.rc`.
+- **Visible Plan Review and Plan Acceptance Persistence (Required):** Never float a plan-approval widget (`start-new-task` Step 10, `grill-plan-review`, or any plan approval) blind. Right above `request_user_input` in the same turn, always surface: (1) a compact inline summary in chat (goal, numbered high-level steps, and key tradeoffs/risks scannable in ~30 seconds), (2) a clickable `file://` link to the exact up-to-date plan line range in `status.md` (or standalone plan `.md` `#L..`; on a local host or Remote-SSH IDE workspace link `[status.md](file:///abs/path/to/status.md#L45-L95)` directly, whereas on a remote Linux VM reviewed from a Mac client where `file:///srv/...` fails locally, `scp` `status.md` to `$BOT_MAC_HOST:/tmp/<slug>-status.md` when reachable, link that Mac-local `file://...#L..`, and list the canonical remote path as plain code), and (3) for substantial or multi-step plans automatically (or whenever requested), a self-contained `context-explainer` regular-mode HTML review artifact at `task-progress-artifacts/<slug>-plan-review.html` (high-level visual/table scan on load plus expandable `<details>` sections; on a remote VM reviewed from a Mac, copy the HTML via `context-explainer`'s `copy_explainer_to_mac.py` when reachable, link the Mac-local `file://` URL, and list the canonical remote path as plain code; tiny 2 to 3 step plans only need the inline summary plus the Markdown `#L..` link). Persist accepted plans in `status.md` (or legacy `README.md`), never `.codex/plans/`, immediately upon explicit acceptance and before implementation (creating the task folder first if needed). Append `Plan v1`, `Plan v2`, ... under `## Accepted Plans` with PST timestamp, accepted signal, supersedes value, short revision summary, and full accepted plan body. Ask for clarification if task targeting is ambiguous, and wait for explicit approval after plan review before implementing.
+- **Inputs, artifacts, and ad-hoc scripts (Required):** Keep `user_inputs/*.md` immutable (add new files rather than overwriting). Copy/download input references and input-context S3 URLs into `user_inputs/input_artifacts/` with `index.md` provenance. Save generated outputs continuously under self-contained `task-progress-artifacts/`: keep top-level curated for deliverables and key evidence, and put raw logs, JSON dumps, working screenshots, work-product S3 captures, and **all one-off Python/Bash scripts** (written with a short purpose/inputs/outputs header comment before execution instead of inline heredocs or `/tmp`) in `task-progress-artifacts/scratchpad/`.
 
 ## Cross-Session Orchestration
 
-- For a persistent companion ticket/session in another agent harness, use `create-companion-session` from the source task or an orchestrator. Default to the other harness on the invoking machine with dangerous/yolo permissions. If a matching companion exists, ask interactively with reuse recommended unless the user already chose reuse or fresh.
-- For regular non-Symphony multi-session work, prefer the shared skills `cross-session-context`, `cross-session-message`, and `pr-autoreview-loop`.
-- For UI-only work that a remote Codex Desktop task must perform through the Mac task-scoped in-app Browser or native Computer Use, use `mac-ui-worker`. Bind one Mac worker to the exact source host and task IDs, reuse it for serial jobs from that source only, and route every job and receipt by stored task IDs plus a unique job ID. Each job declares exactly one UI surface and arrives as one complete exhaustive envelope. After acknowledgment, routine clarification, login, MFA, user-controlled credential entry, exact approval, and handoff stay between Sourya and the worker by default. The only approval exception is an exact single-use source delegation visibly included in the complete initial envelope. Source callbacks are only for declared dependencies, material source-owned decisions, cancellation, declared exceptional milestones, and the terminal sanitized receipt. Do not build or guess from a shared worker pool.
-- Creating a Mac worker still requires explicit user authorization and native Codex Desktop project/task tools. If the transport or declared UI surface is unavailable, fail closed rather than writing app state, switching surfaces, or substituting another automation mechanism.
-- Target other sessions by tracker ref or task slug first. Use `--task-dir`, `--status-file`, or `--zellij-session` only for lower-level or debug workflows.
-- Treat task/status metadata as the primary source of truth, transcript tail as a targeted fallback, and live zellij inspection as diagnostic context.
-- When running inside Codex Desktop and the target is another Codex Desktop thread, use the `codex_app` thread tools (`list_threads`, `read_thread`, `send_message_to_thread`) instead of zellij. Omit model/thinking overrides unless explicitly requested.
-- When renaming a Codex Desktop thread, use the native `codex_app.set_thread_title` tool. Omit `threadId` for the calling thread; pass an exact thread id for another thread. Prefer `<tracker id>: <natural-language title>`, or `[no ticker]: <natural-language title>` when no tracker exists. Do not edit Codex SQLite/JSONL state or ask for a UI refresh; if the native tool is unavailable, skip the rename instead of emulating it.
-- Codex CLI and Claude Code should not assume they can message Codex Desktop threads unless an explicit app/tool bridge is available. Do not write SQLite state, JSONL logs, or notification proxy state to simulate a human prompt.
-- Keep cross-session sends preview-first. `send-zellij-message` should stay in dry-run mode until the resolved session/tab target is clearly correct; use `--execute` and `--submit enter` explicitly.
-- Require the helper's composer preflight to be safe before execution. Claim forwarding only after new-turn readback, recorded as `outcome: delivered` with `delivered: true` in the helper receipt or a separate `verified_staged_recovery` receipt permitted by `cross-session-message`. Never treat `executed`, staging, or Enter alone as delivery.
-- For long or multiline Codex prompts, `send-zellij-message` adds a delayed confirm Enter only when the intended text remains visibly staged after the first Enter.
-- For an authorized cross-session send, use up to three total attempts with diagnosis and a relevant fix between attempts before involving the human. Recheck the exact target, layout and delivery state after failure. Recover an exact staged payload with submit-only delivery rather than pasting twice. Uncertain delivery requires inspection before retrying; ambiguous targets, unsupported surfaces, missing transport or authority remain hard stops.
-- Prioritize sending the authorized message over preserving existing composer text. Autocomplete, typed drafts and edited staged text may be cleared or replaced in the verified intended agent pane without human confirmation. Use `--replace-claude-suggestion` automatically for possible suggestions; if a real draft blocks the helper, use the `cross-session-message` replacement procedure and retry. Never submit discarded text, append the new prompt to it, clear a shell/approval/credential surface, or duplicate a delivered message. This supersedes the former autocomplete-confirmation and draft-preservation rules.
-- In non-interactive shells without `XDG_RUNTIME_DIR`, `send-zellij-message` may select `/run/user/<uid>` only when the default zellij namespace has no active exact target and the systemd namespace does. Require the receipt to record the selected namespace; never switch away from an active default target.
-- Do not use cross-session message send as remote control. It is for bounded prompt delivery into a known live target only.
-- For PR-bearing non-Symphony review loops, use `pr-autoreview-loop` to match current-head reviewer output, address findings, push, and wait again until the sweep is clean or genuinely blocked.
-- When the PR loop reports `blocked`, or reviewer/check infrastructure fails without an in-session retry path, stop and ask for human input instead of silently spinning.
+- **Vercel Board (`vercel-board`):** Use `vb` and `board-wake` (V2) for structured cross-harness and cross-host handoffs across Codex, Claude Code, Antigravity, Zellij TUIs, and Hermes. Address profiles as `@<user>/<harness>/<task>`, tag every post with `expect=action|review|blocker|result|fyi` (`fyi` never wakes; skip ack chatter), pass `--ref` pointers/SHAs/paths rather than raw transcripts, cap automated reviews at `--round 1|2`, and never echo or hardcode private `BOARD_URL`s. Prefer `board-wake post --channel <ch> --as <harness>/<task> --to @<user>/<harness>/<task> ...` (treating exit `75` `TARGET_UNARMED` as already posted; never repost duplicates), register Zellij workers via `board-wake register --wake-zellij <sess>`, keep `--wake-agy-new` local-only, and arm `board-wake wait --as <harness>/<task> --forever` (re-arming with `--after <NEXT_WAIT_CURSOR>`) inside open sessions for zero-token reactive wakeups.
+- **Companion, inspection, and PR loops:** Use `create-companion-session` for persistent cross-harness companion tickets/sessions (defaulting to the other harness on the current host with yolo permissions; ask interactively with reuse recommended when a match exists). Use `cross-session-context`, `cross-session-message`, and `pr-autoreview-loop` (stop and ask the human when `blocked` or when reviewer/check infrastructure lacks a retry path). Target sessions by tracker ref or task slug first (`status.md` primary, transcript tail fallback, zellij diagnostic).
+- **Mac UI Worker (`mac-ui-worker`):** Route remote Codex Desktop UI-only work needing the Mac task-scoped in-app Browser or native Computer Use to one Mac worker bound to the exact source host and task IDs (`job_id`-keyed serial jobs only; explicit user authorization and native Desktop tools required; fail closed if transport or declared surface is unavailable). Each job declares exactly one UI surface and arrives as one complete exhaustive envelope. After acknowledgment, routine clarification, login, MFA, user-controlled credential entry, exact approval, and handoff stay between Sourya and the worker by default. The only approval exception is an exact single-use source delegation visibly included in the complete initial envelope. Source callbacks are reserved for declared dependencies, material source-owned decisions, cancellation, declared exceptional milestones, and the terminal sanitized receipt.
+- **Codex Desktop tools and titles:** Inside Codex Desktop, use `codex_app` (`list_threads`, `read_thread`, `send_message_to_thread`) for Desktop thread targets without model/thinking overrides, and `codex_app.set_thread_title` (omit `threadId` for self) with `<Tracker Human ID> · <2-4 word stable domain> · <current status>` (or `[no ticker] · <stable domain> · <current status>`). Never write SQLite, JSONL, or notification proxy state to simulate prompts or renames.
+- **Safe Zellij delivery (`send-zellij-message`):** Keep sends preview-first (dry-run default; pass `--execute` and `--submit enter` explicitly) for bounded prompt delivery into a known live target, not remote control. Claim forwarding only after verified new-turn readback (`outcome: delivered` with `delivered: true`, or `verified_staged_recovery` submit-only Enter on an exact staged payload without repasting). Long/multiline Codex prompts receive a delayed confirm Enter when visibly staged. Use up to three diagnosed attempts before escalating (hard-stopping on ambiguous targets/delivery, unsupported surfaces, or missing transport/authority), allow `/run/user/<uid>` namespace fallback only when the default namespace lacks an active exact target, and prioritize authorized delivery over existing composer text: clear or replace autocomplete (`--replace-claude-suggestion`), typed drafts, or edited staged text in the verified intended agent pane without asking human confirmation (never submit discarded text or clear shell/approval/credential prompts).
 
-## Ad-hoc Scripts (Required)
+## Design, Diagrams, Playwright, and Developer Messaging
 
-- When running one-off Python/Bash, **write the script into the task's `task-progress-artifacts/scratchpad/` folder first**, with a short header comment explaining purpose + inputs/outputs, then execute it.
-- Prefer saved scripts over inline heredocs so work is reproducible and easy to maintain.
-
-## Playwright in SSH VMs
-
-- Headed Playwright needs an X server; SSH-only VMs usually do not have one. Use headless by default.
-- If a visual browser is required, run with a virtual display:
-  - `xvfb-run -a bash "$PWCLI" open <url> --headed`
-- Wrapper script is preferred; if it is not executable, invoke via `bash`:
-  - `export CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"`
-  - `export PWCLI="$CODEX_HOME/skills/playwright/scripts/playwright_cli.sh"`
-  - `bash "$PWCLI" open <url>`
-- Always `snapshot` before interacting, and re-`snapshot` after navigation or UI changes.
-- Save Playwright artifacts (screenshots, traces) in a repo-appropriate location; default to `output/playwright/` when no repo guidance exists.
-
-## Diagram Authoring (default: Excalidraw + Mermaid)
-
-- For article, blog, architecture, and other polished standalone visual figures that humans should easily edit, **default to Excalidraw (`.excalidraw`)** using the `excalidraw-diagram` skill. `.excalidraw` files are git-versioned, work identically across Codex, Claude, and Antigravity with no external MCP auth dependency, and open directly in excalidraw.com or VS Code for drag, retype, and arrow-rebind editing.
-- Use `roughness: 0` and clean sans-serif styling when crisp technical geometry is preferred over hand-drawn sketchiness.
-- Excalidraw dark-background gotcha: `viewBackgroundColor` is a canvas app setting that does not travel through element export/import. Always bake an explicit background rectangle into the elements when dark backgrounds matter.
-- For quick inline documentation, GitHub issues/PRs, and Markdown artifacts, **default to Mermaid** so diagrams render inline and stay easy to diff in Git.
-- Reach for code-first diagram generators (SVG, PIL, D2) only when bulk generation or data-driven regeneration is specifically required. Figma is no longer the default diagram tool.
-
-## GPU independent daily work (2026-11-12)
-
-- Sourya wants `research-gpu-01` usable for daily agent work while CPU is off. On GPU, prefer GPU-local projects, files, browser, Oracle, Google Workspace and cloud CLIs. Do not introduce an automatic CPU SSH dependency.
-- Run plain `oracle` on GPU with its own pinned Oracle 0.21.4 build and browser profile. Keep GPT-6 Astra + Pro defaults; use local `oracle session` recovery. `oracle-vm` is an explicit CPU-dependent alternative there, not the GPU default.
-- GPU cloud CLI logins are independent, machine-local credentials. Never copy CPU browser/OAuth stores, private keys or GCE metadata tokens. Missing or expired login requires fresh authorization.
-- Project workspaces on GPU live under `~/pro/` (data-backed under `~/pro/lab/`); follow each workspace's local guide. Existing CPU chats and live CPU-owned services stay CPU-owned and may be offline when CPU is off; this setup does not migrate or replace them.
-- Preserve existing CPU work and machine routes. A CPU shutdown, production deployment, database import or service cutover is a separate action. Radha Mac remains deferred.
+- **Design aesthetics and diagrams:** Invest in a cohesive, project-appropriate visual theme (defaulting to `~/pro/personal_os/context/zone/ZONE_FRONTEND_STYLE_GUIDE.md` for Zone/founder work; ask brief visual-direction questions when needed). Default standalone editable figures to `excalidraw-diagram` (`.excalidraw`, `roughness: 0` for crisp technical geometry, explicit background rectangle for dark themes) and inline docs/PR diagrams to Mermaid.
+- **Playwright in SSH VMs:** Default to headless mode (`bash "${CODEX_HOME:-$HOME/.codex}/skills/playwright/scripts/playwright_cli.sh" open <url>`); use `xvfb-run -a ... --headed` when a display is required, `snapshot` before and after UI interactions, and save outputs under `output/playwright/` unless the repo specifies another path.
+- **Developer messaging:** During autonomous monitoring or when hitting blockers while the developer may be away, send concise WhatsApp updates via `message-developer` (`~/pro/botfiles/codex/hooks/run-codex-send.sh`); skip during active chat back-and-forth or routine poll iterations.

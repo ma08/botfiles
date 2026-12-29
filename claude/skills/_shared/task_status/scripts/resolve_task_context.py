@@ -73,7 +73,7 @@ def main() -> int:
     machine = resolve_machine_name(env)
     default_agent = infer_agent_from_script(Path(__file__))
     coding_agent = resolve_agent_name(env, default_agent=default_agent)
-    agent_session_id = resolve_agent_session_id(env)
+    agent_session_id = resolve_agent_session_id(env, project_root=str(requested_project_root))
     zellij_session = resolve_zellij_session(env)
     zellij_link = build_zellij_link(zellij_session, env)
 
@@ -91,7 +91,11 @@ def main() -> int:
     if not default_project_root.is_dir():
         default_project_root = current_project_root
     canonical_project_root = default_project_root
-    canonical_status_root = resolve_task_status_root(canonical_project_root, caller_path=Path(__file__))
+    canonical_status_root = resolve_task_status_root(
+        canonical_project_root,
+        caller_path=Path(__file__),
+        env=env,
+    )
     canonical_resolution = "default-personal-os"
     canonical_matches: list[Path] = []
     existing_tracker_task_homes = []
@@ -121,6 +125,7 @@ def main() -> int:
                 canonical_status_root = resolve_task_status_root(
                     canonical_project_root,
                     caller_path=Path(__file__),
+                    env=env,
                 )
                 canonical_resolution = "issue-repo-match"
             elif not canonical_matches:

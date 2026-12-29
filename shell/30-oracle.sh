@@ -381,7 +381,7 @@ oracle() {
       default_chatgpt_browser=1
     elif ! _botfiles_oracle_multiple_models_requested "$@" &&
       { _botfiles_oracle_model_is_gpt55 "$@" || _botfiles_oracle_model_is_gpt56 "$@" || _botfiles_oracle_model_is_gpt6 "$@"; } &&
-      ! _botfiles_oracle_engine_specified "$@"; then
+      { ! _botfiles_oracle_engine_specified "$@" || _botfiles_oracle_browser_requested "$@"; }; then
       default_chatgpt_browser=1
     fi
 

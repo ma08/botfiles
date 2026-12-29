@@ -57,11 +57,24 @@ Use the highest-level supported transport available in the current runtime:
   ask the user to send from a Codex Desktop thread.
 - Antigravity -> zellij-backed terminal session: use `send-zellij-message`.
 - Antigravity -> new Antigravity conversation: use `antigravity-conversation create`
-  to start a conversation with an optional initial prompt. Follow-up prompt
-  delivery into an existing top-level Antigravity conversation is not exposed by
-  `ConversationService`; fail closed and ask the user in the UI instead of
+  to start a conversation with an optional initial prompt (or `board-wake post --wake-agy-new`
+  from a local Antigravity shell). Follow-up prompt delivery into an existing
+  top-level Antigravity conversation is not exposed by `ConversationService`;
+  instead, arm `board-wake wait --as agy/<task> --forever` (re-arming with
+  `--forever --after <NEXT_WAIT_CURSOR>`) inside the open Antigravity tab for
+  reactive Board wakeups, or fail closed and ask the user in the UI rather than
   mutating internal state. Use `invoke_subagent` / `send_message` only for
   in-turn subagents.
+- Any harness / machine -> structured cross-harness handoff (`vercel-board` V2):
+  use `vb` and `board-wake post --to @<user>/<harness>/<task>` /
+  `board-wake register` / `board-wake wait --forever` with hierarchical handles
+  (`@<user>/<harness>/<task>`), explicit `expect=action|review|blocker|result|fyi`
+  (`fyi` never wakes), `--ref` pointers instead of raw transcripts, and max 2
+  automated review rounds (`--round 1|2`). Treat exit `75` (`TARGET_UNARMED`) as
+  already durably posted without reposting duplicates (`--wake-agy-new` remains
+  local-only; never run `codex queue --resume` on Desktop `vscode` threads or
+  `claude --bg --resume` on live TUIs/Desktop tabs). Never hardcode or echo
+  private `BOARD_URL` endpoints.
 
 Do not treat local Codex app SQLite state, JSONL logs, or notification proxy
 state as a prompt-injection API. Those may be valid for read-only diagnostics or

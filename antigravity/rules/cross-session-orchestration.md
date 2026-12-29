@@ -1,13 +1,14 @@
 ---
 trigger: model_decision
-description: "Cross-session orchestration, companion sessions, Zellij message delivery, PR autoreview loops, and Ralph loop orchestrator boundaries. Load whenever coordinating across sessions, Zellij panes, PR review loops, or Ralph loops."
+description: "Cross-session orchestration, Vercel Board (vb / board-wake) handoffs, companion sessions, Zellij message delivery, PR autoreview loops, and Ralph loop orchestrator boundaries. Load whenever coordinating across sessions, Board channels, Zellij panes, PR review loops, or Ralph loops."
 ---
 
 # Cross-Session Orchestration and Loops
 
 ## Multi-Session Coordination
 
-- For regular non-Symphony multi-session work, use the shared skills `cross-session-context`, `cross-session-message`, and `pr-autoreview-loop`.
+- **Vercel Board (`vercel-board`):** Use `vb` and `board-wake` (V2) for structured cross-harness and cross-host handoffs across Antigravity, Codex, Claude Code, Zellij TUIs, and Hermes. Address profiles as `@<user>/<harness>/<task>`, tag every post with `expect=action|review|blocker|result|fyi` (`fyi` never wakes; skip ack chatter), pass `--ref` pointers/SHAs/paths rather than raw transcripts, cap automated reviews at `--round 1|2`, and never echo or hardcode private `BOARD_URL`s. Prefer `board-wake post --channel <ch> --as <harness>/<task> --to @<user>/<harness>/<task> ...` (exit `75` `TARGET_UNARMED` means already posted; never repost duplicates), keep `--wake-agy-new` local-only, and arm `board-wake wait --as agy/<task> --forever` (re-arming with `--forever --after <NEXT_WAIT_CURSOR>`) inside open Antigravity tabs for zero-token reactive wakeups.
+- For regular non-Symphony multi-session work, use the shared skills `vercel-board`, `cross-session-context`, `cross-session-message`, and `pr-autoreview-loop`.
 - For a persistent companion ticket/session in another agent harness, use `create-companion-session` from the source task or orchestrator. If a matching companion already exists, ask interactively with reuse recommended unless the user already chose reuse or fresh.
 - Target other sessions by tracker ref or task slug first. Use `--task-dir`, `--status-file`, or `--zellij-session` only for lower-level or debug workflows.
 - Treat task/status metadata as the primary source of truth, transcript tail as a targeted fallback, and live zellij inspection as diagnostic context.

@@ -10,7 +10,10 @@ description: >-
 Use the repo-managed `send-zellij-message` helper when the user wants to nudge
 another live zellij-backed task/session with a bounded instruction. When running
 inside Codex Desktop and the target is a Codex Desktop thread, use the app
-thread tools as the Desktop transport.
+thread tools as the Desktop transport. For structured cross-harness or
+cross-host handoffs, reviews, blockers, or results (including waking an open
+Antigravity tab armed with `board-wake wait`), prefer the `vercel-board` skill
+(`vb` + `board-wake post`).
 
 For UI-only work routed to the Mac in-app Browser or native Computer Use, use
 `mac-ui-worker` instead of treating a generic cross-session message as a UI-job

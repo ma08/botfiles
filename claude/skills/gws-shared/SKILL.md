@@ -9,7 +9,7 @@ metadata:
         - gws
 ---
 
-# gws — Shared Reference
+# gws: Shared Reference
 
 ## Installation
 
@@ -47,7 +47,19 @@ Saved aliases live under `~/.config/gws/accounts/` and currently map to:
 
 - `work` -> `sourya4@trymyzone.com`
 - `personal` -> `sourya4@gmail.com`
-- `columbia` -> `sk5057@columbia.edu`
+- `columbia` -> authenticated mailbox `sk5057@columbia.edu`; normal outbound From identity `sourya.kakarla@columbia.edu`
+
+### Account Alias Workflow and Token Cache
+
+1. Confirm which alias (`work`, `personal`, or `columbia`) the user wants if mailbox or Drive ownership is ambiguous.
+2. Check that `~/.config/gws/accounts/<alias>.json` exists without printing its contents. If missing, ask the user to initialize it (`gws auth login --scopes ...` followed by `gws-save-account <alias>`).
+3. `gws-account <alias> ...` sets `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE` to `~/.config/gws/accounts/<alias>.json` and defaults to a private file-backed token cache so non-interactive SSH sessions do not depend on GUI keychain access. Set `GWS_ACCOUNT_KEYRING_BACKEND=keyring` only when an interactive keychain is available.
+4. Common alias-scoped entrypoints:
+   - `gws-account <alias> gmail +triage --max 5 --format json`
+   - `gws-account <alias> gmail +read --id <message-id>`
+   - `gws-gmail-draft <alias> --to <address> --subject <subject> --body-file <path>`
+   - `gws-account <alias> drive files list --params '{"pageSize": 5, "q": "trashed=false"}' --format json`
+   - `gws-calendar-safe calendars --account <alias>` and `gws-calendar-safe auth-plan --account <alias>`
 
 ## Global Flags
 

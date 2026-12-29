@@ -53,6 +53,15 @@ oracle "$@"
         args = self.route("--engine", "api", "--model", "gpt-6-astra", "-p", "hello")
         self.assertEqual(args, ["oracle-stub", "--engine", "api", "--model", "gpt-6-astra", "-p", "hello"])
 
+    def test_explicit_browser_and_gpt6_model_still_configures_chrome(self):
+        ready_args = self.route("--engine", "browser", "--model", "gpt-6-pro", "-p", "hello", ready=True)
+        self.assertEqual(self.value(ready_args, "--remote-chrome"), "127.0.0.1:9223")
+        self.assertEqual(self.value(ready_args, "--browser-model-strategy"), "select")
+
+        manual_args = self.route("--engine", "browser", "--model", "gpt-6-pro", "-p", "hello", ready=False)
+        self.assertIn("--browser-manual-login", manual_args)
+        self.assertNotIn("--remote-chrome", manual_args)
+
     def test_custom_model_and_multi_model_not_reinterpreted(self):
         for form in [("--model", "gpt-6-custom"), ("--models", "gpt-6-astra,gpt-5.6-sol")]:
             with self.subTest(form=form):

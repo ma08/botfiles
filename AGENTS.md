@@ -5,7 +5,7 @@
 - `claude/agents/` contains source-controlled custom Claude Code subagents that sync into `~/.claude/agents/`.
 - `bin/` contains repo-managed executable wrappers that must work in non-interactive shells.
 - `claude/hooks/` contains Python notification hooks plus `pyproject.toml` and `uv.lock` for dependencies.
-- `claude/skills/` is the target for installed skills; `claude/backup_skills/` stores archived skill examples.
+- `claude/skills/` and `codex/skills/` hold active source-controlled skills; top-level `backup_skills/` stores archived reference skills not symlinked by `setup.sh`.
 - `codex/` stores the portable Codex system base, explicit profile overrides,
   custom agents, synced skills, and global instructions
   (`config.system.toml`, `*.config.toml`, `agents/`, `skills/`, `AGENTS.md`).
@@ -25,7 +25,7 @@
   install the root-owned `/etc/codex/config.toml` symlink.
 - `uv tool install zotero-mcp-server==0.6.0` installs the runtime behind the
   shared Zotero route; Linux also requires `secrets/local/zotero.rc`.
-- `codex plugin add sites@openai-bundled --json` and
+- `codex plugin add sites@openai-curated-remote --json` (or legacy `sites@openai-bundled`) and
   `codex plugin add visualize@openai-bundled --json` install the supported
   shared plugin subset into machine-local runtime state.
 - `cd claude/hooks && uv sync` refreshes Python dependencies after updates.
@@ -45,8 +45,10 @@
 - Files: `snake_case.py` for Python, `kebab-case.sh` for shell utilities, uppercase for env vars.
 
 ## Testing Guidelines
-- No automated test suite today; use `test_whatsapp.py` for manual verification.
-- If you add new hooks, document a quick manual test command in the README or this file.
+- Run the automated unit and contract test suite from the repo root:
+  `python3 -m unittest discover -s tests -p 'test_*.py' -v`
+- Use `cd claude/hooks && uv run python test_whatsapp.py` for manual end-to-end WhatsApp notification verification.
+- If you add new hooks, wrappers, or contracts, add unit coverage under `tests/` and document a quick manual smoke check in `README.md` or this file.
 
 ## Commit & Pull Request Guidelines
 - Commit messages follow imperative sentence case (e.g., "Add custom Notion skill...").

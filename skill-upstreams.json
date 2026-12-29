@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "last_checked": "2026-12-27",
+  "sources": [
+    {
+      "name": "OpenAI curated agent skills",
+      "repository": "https://github.com/openai/skills",
+      "source_path": "skills/.curated",
+      "license": "Apache-2.0",
+      "classification": "upstream-curated",
+      "update_policy": "sync via codex/skills/sync-agent-skills/upstream_sync_policy.json",
+      "last_checked": "2026-12-27"
+    },
+    {
+      "name": "steipete/oracle skill",
+      "repository": "https://github.com/steipete/oracle",
+      "source_path": "skills/oracle",
+      "license": "MIT",
+      "classification": "protected-fork",
+      "update_policy": "manual drift review via upstream_oracle_policy.json; preserve local GPT-6 Astra Pro routing",
+      "last_checked": "2026-12-27"
+    },
+    {
+      "name": "Jane Street agent_skills",
+      "repository": "https://github.com/janestreet/agent_skills",
+      "source_path": "socratic-tutor",
+      "imported_commit": "45a7e47ad18b692e0df94df5619bc38b482f3d51",
+      "license": "MIT",
+      "classification": "upstream-vendored",
+      "update_policy": "protected drift check via upstream_janestreet_policy.json",
+      "last_checked": "2026-12-27"
+    },
+    {
+      "name": "Anthropic claude-plugins-community eli5",
+      "repository": "https://github.com/anthropics/claude-plugins-community",
+      "source_path": "eli5/skills/eli5",
+      "imported_commit": "f4c9452f5ca091f1be7064d9faab1b001ea21645",
+      "license": "Apache-2.0",
+      "classification": "upstream-adapted",
+      "update_policy": "manual upstream review; preserve validator-safe frontmatter description",
+      "last_checked": "2026-12-27"
+    },
+    {
+      "name": "grp06 useful-codex-skills reorient-myself",
+      "repository": "https://github.com/grp06/useful-codex-skills",
+      "source_path": "reorient-myself",
+      "reviewed_commit": "3eef10475be0f2ce2a2082c9426ef7b675044431",
+      "license": "MIT",
+      "classification": "upstream-adapted",
+      "update_policy": "manual upstream review; preserve paired task-status integration",
+      "last_checked": "2026-12-27"
+    },
+    {
+      "name": "googleworkspace/cli generated skills",
+      "repository": "https://github.com/googleworkspace/cli",
+      "source_path": "gws generate-skills",
+      "license": "Apache-2.0",
+      "classification": "upstream-adapted",
+      "update_policy": "manual upstream review; preserve gws-account alias and draft-first safety rules",
+      "last_checked": "2026-12-27"
+    },
+    {
+      "name": "Steve Ruiz papercuts inspiration",
+      "url": "https://x.com/steveruizok/status/2075303919664734295",
+      "license": "not applicable: conceptual inspiration only",
+      "verification": "Conceptual inspiration only; no text or code imported."
+    },
+    {
+      "name": "Warp common-skills skill-doctor",
+      "repository": "https://github.com/warpdotdev/common-skills",
+      "source_path": ".agents/skills/skill-doctor",
+      "reviewed_commit": "f3b58c81d1cfd5d8eabf2e32edb32db2b0573923",
+      "imported_commit": null,
+      "license": "MIT",
+      "classification": "reference-only",
+      "local_changes": "No implementation copied. Local design uses privacy boundaries and deterministic collectors specific to this repository.",
+      "update_policy": "manual review only; never auto-import",
+      "last_checked": "2026-12-27"
+    }
+  ],
+  "skills": [
+    {"skill": "doc", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/doc)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "eli5", "classification": "upstream-adapted", "source": "https://github.com/anthropics/claude-plugins-community (eli5/skills/eli5)", "license": "Apache-2.0", "update_policy": "manual-review", "last_checked": "2026-12-27"},
+    {"skill": "figma", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/figma)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "frontend-skill", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/frontend-skill)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "gh-address-comments", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/gh-address-comments)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "gh-fix-ci", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/gh-fix-ci)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "gws-drive", "classification": "upstream-adapted", "source": "https://github.com/googleworkspace/cli (gws generate-skills)", "license": "Apache-2.0", "update_policy": "manual-review", "last_checked": "2026-12-27"},
+    {"skill": "gws-gmail", "classification": "upstream-adapted", "source": "https://github.com/googleworkspace/cli (gws generate-skills + consolidated triage/read)", "license": "Apache-2.0", "update_policy": "manual-review", "last_checked": "2026-12-27"},
+    {"skill": "gws-shared", "classification": "upstream-adapted", "source": "https://github.com/googleworkspace/cli (gws generate-skills + gws-account workflow)", "license": "Apache-2.0", "update_policy": "manual-review", "last_checked": "2026-12-27"},
+    {"skill": "imagegen", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/imagegen)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "jupyter-notebook", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/jupyter-notebook)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "linear", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/linear)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "log-agent-papercut", "classification": "local", "source": "locally authored for ZON-340", "license": "repository license", "local_changes": "original implementation", "update_policy": "paired Codex and Claude review", "last_checked": "2026-12-27"},
+    {"skill": "notion-research-documentation", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/notion-research-documentation)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "openai-docs", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/openai-docs)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "oracle", "classification": "protected-fork", "source": "https://github.com/steipete/oracle (skills/oracle)", "license": "MIT", "local_changes": "local GPT-6 Astra Pro browser defaults and GPU-local vs oracle-vm routing", "update_policy": "upstream_oracle_policy.json (protected)", "last_checked": "2026-12-27"},
+    {"skill": "pdf", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/pdf)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "playwright", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/playwright)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "prepare-production-release", "classification": "local-inspired", "source": "local synthesis inspired by mattpocock/skills and addyosmani/agent-skills (see references/source-notes.md)", "license": "repository license", "update_policy": "paired Codex and Claude review", "last_checked": "2026-12-27"},
+    {"skill": "reorient-myself", "classification": "upstream-adapted", "source": "https://github.com/grp06/useful-codex-skills (reorient-myself)", "license": "MIT", "local_changes": "paired Codex/Claude/Antigravity task-status integration", "update_policy": "manual-review", "last_checked": "2026-12-27"},
+    {"skill": "review-agent-maintenance", "classification": "local-inspired", "source": "Warp skill-doctor concept, no copied implementation", "license": "repository license; Warp reference is MIT", "local_changes": "original privacy-preserving implementation", "update_policy": "manual upstream review; never auto-import", "last_checked": "2026-12-27"},
+    {"skill": "socratic-tutor", "classification": "upstream-vendored", "source": "https://github.com/janestreet/agent_skills (socratic-tutor)", "license": "MIT", "update_policy": "upstream_janestreet_policy.json (protected)", "last_checked": "2026-12-27"},
+    {"skill": "sora", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/sora)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "transcribe", "classification": "protected-fork", "source": "https://github.com/openai/skills (skills/.curated/transcribe)", "license": "Apache-2.0", "local_changes": "protected local multi-provider workflow fork", "update_policy": "upstream_sync_policy.json (protected)", "last_checked": "2026-12-27"},
+    {"skill": "vercel-deploy", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/vercel-deploy)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"},
+    {"skill": "yeet", "classification": "upstream-curated", "source": "https://github.com/openai/skills (skills/.curated/yeet)", "license": "Apache-2.0", "update_policy": "upstream_sync_policy.json", "last_checked": "2026-12-27"}
+  ]
+}

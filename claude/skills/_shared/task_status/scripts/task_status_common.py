@@ -344,7 +344,12 @@ def resolve_agent_name(
         return "antigravity"
     if source.get("CODEX_THREAD_ID", "").strip() or source.get("CODEX_SESSION_ID", "").strip():
         return "codex"
-    if source.get("CLAUDE_CODE_SESSION_ID", "").strip() or source.get("CLAUDE_SESSION_ID", "").strip():
+    if (
+        source.get("CLAUDE_CODE_SESSION_ID", "").strip()
+        or source.get("CLAUDE_SESSION_ID", "").strip()
+        or parse_bool(source.get("CLAUDECODE"), default=False)
+        or source.get("CLAUDE_CODE_ENTRYPOINT", "").strip()
+    ):
         return "claude"
     if (
         source.get("HERMES_SESSION_ID", "").strip()
@@ -443,8 +448,12 @@ def resolve_agent_session_id(
         if resolved and resolved != "none":
             return resolved
     # Claude Code doesn't export a session ID env var, so fall back to
-    # the most recent history.jsonl entry for the project.
-    if source.get("CLAUDECODE", "").strip() in TRUE_VALUES:
+    # the most recent history.jsonl or per-project session JSONL entry.
+    if (
+        parse_bool(source.get("CLAUDECODE"), default=False)
+        or bool(source.get("CLAUDE_CODE_ENTRYPOINT", "").strip())
+        or resolve_agent_name(source, default_agent="unknown") == "claude"
+    ):
         resolved = _resolve_claude_session_from_history(project_root)
         if resolved and resolved != "none":
             return resolved
@@ -549,33 +558,106 @@ def _encode_claude_project_dir(project_root: str) -> str:
     return re.sub(r"[^a-zA-Z0-9-]", "-", str(resolved))
 
 
-def _resolve_claude_session_from_history(project_root: str | None) -> str:
-    """Identify the current Claude session via ``~/.claude/history.jsonl``.
-
-    Claude appends a ``{sessionId, project, timestamp, ...}`` entry to
-    ``history.jsonl`` when the user submits a prompt, *before* tool
-    execution begins.  The most recent entry whose ``project`` matches
-    *project_root* therefore identifies the session that is currently
-    executing.
-
-    This is preferred over file-mtime heuristics because it is scoped to
-    the prompt that triggered the current tool call.  A narrow race
-    exists when a second concurrent session submits a prompt between the
-    history write and this read, but that window is typically
-    sub-second.
-    """
-    history_path = Path.home() / ".claude" / "history.jsonl"
-    if not history_path.is_file():
-        return "none"
-
-    root = str(Path(project_root or os.getcwd()).expanduser().resolve())
+def _read_parent_pid_and_start(pid: int) -> tuple[int, int | None, str]:
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.is_file():
+        try:
+            raw = stat_path.read_text(encoding="utf-8", errors="replace")
+            close_paren = raw.rfind(")")
+            if close_paren != -1:
+                comm = raw[raw.find("(") + 1 : close_paren]
+                after = raw[close_paren + 2 :].split()
+                return int(after[1]), int(after[19]), comm
+        except (OSError, ValueError, IndexError):
+            return 0, None, ""
 
     try:
-        lines = history_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return "none"
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "ppid=,comm="],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=1,
+        )
+        line = (proc.stdout or "").strip()
+        if proc.returncode == 0 and line:
+            parts = line.split(None, 1)
+            ppid = int(parts[0])
+            comm = parts[1].strip() if len(parts) > 1 else ""
+            return ppid, None, comm
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return 0, None, ""
 
-    for line in reversed(lines):
+
+def _resolve_claude_session_from_ancestor_pid(
+    target_dir: Path,
+    repo_root: Path | None,
+) -> str | None:
+    sessions_dir = Path.home() / ".claude" / "sessions"
+    if not sessions_dir.is_dir():
+        return None
+
+    pid = os.getpid()
+    seen: set[int] = set()
+    for _ in range(32):
+        if pid <= 1 or pid in seen:
+            break
+        seen.add(pid)
+        ppid, proc_start, comm = _read_parent_pid_and_start(pid)
+        meta_file = sessions_dir / f"{pid}.json"
+        if meta_file.is_file():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, ValueError):
+                meta = None
+            if isinstance(meta, dict):
+                expected_start = meta.get("procStart")
+                start_ok = True
+                if proc_start is not None and isinstance(expected_start, int):
+                    start_ok = expected_start == proc_start
+                elif proc_start is None and comm:
+                    lowered = comm.lower()
+                    start_ok = "claude" in lowered or "node" in lowered
+
+                cwd_ok = True
+                raw_cwd = (str(meta.get("cwd") or "")).strip()
+                if raw_cwd:
+                    try:
+                        session_cwd = Path(raw_cwd).expanduser().resolve()
+                        cwd_ok = (
+                            target_dir == session_cwd
+                            or session_cwd in target_dir.parents
+                            or target_dir in session_cwd.parents
+                            or (
+                                repo_root is not None
+                                and (
+                                    session_cwd == repo_root
+                                    or repo_root in session_cwd.parents
+                                )
+                            )
+                        )
+                    except OSError:
+                        cwd_ok = False
+
+                session_id = (str(meta.get("sessionId") or "")).strip()
+                if start_ok and cwd_ok and session_id:
+                    return session_id
+        pid = ppid
+    return None
+
+
+def _best_claude_session_in_dir(
+    directory: Path,
+    history_lines: list[str],
+) -> tuple[str, int | None] | None:
+    dir_str = str(directory)
+    encoded = _encode_claude_project_dir(dir_str)
+    project_sessions_dir = Path.home() / ".claude" / "projects" / encoded
+
+    hist_sid: str | None = None
+    hist_activity_ns: int | None = None
+    for line in reversed(history_lines):
         stripped = line.strip()
         if not stripped:
             continue
@@ -583,13 +665,117 @@ def _resolve_claude_session_from_history(project_root: str | None) -> str:
             entry = json.loads(stripped)
         except (json.JSONDecodeError, ValueError):
             continue
-        if entry.get("project") != root:
+        if entry.get("project") != dir_str:
             continue
-        session_id = (entry.get("sessionId") or "").strip()
-        if session_id:
-            return session_id
+        candidate_sid = (str(entry.get("sessionId") or "")).strip()
+        if not candidate_sid:
+            continue
+        hist_sid = candidate_sid
+        ts = entry.get("timestamp")
+        if isinstance(ts, (int, float)):
+            hist_activity_ns = int(ts * 1_000_000)
+        transcript_file = project_sessions_dir / f"{candidate_sid}.jsonl"
+        if transcript_file.is_file():
+            try:
+                mtime_ns = transcript_file.stat().st_mtime_ns
+                hist_activity_ns = (
+                    mtime_ns
+                    if hist_activity_ns is None
+                    else max(hist_activity_ns, mtime_ns)
+                )
+            except OSError:
+                pass
+        break
 
-    return "none"
+    file_sid: str | None = None
+    file_mtime_ns: int | None = None
+    if project_sessions_dir.is_dir():
+        try:
+            candidates = sorted(
+                (
+                    path
+                    for path in project_sessions_dir.glob("*.jsonl")
+                    if path.is_file() and not path.stem.startswith("agent-")
+                ),
+                key=lambda item: item.stat().st_mtime_ns,
+                reverse=True,
+            )
+            if candidates:
+                file_sid = candidates[0].stem
+                file_mtime_ns = candidates[0].stat().st_mtime_ns
+        except OSError:
+            pass
+
+    if hist_sid and file_sid:
+        if (
+            hist_activity_ns is not None
+            and file_mtime_ns is not None
+            and file_mtime_ns > hist_activity_ns
+        ):
+            return file_sid, file_mtime_ns
+        return hist_sid, (
+            hist_activity_ns if hist_activity_ns is not None else file_mtime_ns
+        )
+    if hist_sid:
+        return hist_sid, hist_activity_ns
+    if file_sid:
+        return file_sid, file_mtime_ns
+    return None
+
+
+def _resolve_claude_session_from_history(project_root: str | None) -> str:
+    """Resolve the active Claude Code session ID for ``project_root`` (or cwd).
+
+    Resolution order:
+    1. Exact live ancestor Claude PID via ``~/.claude/sessions/<pid>.json``
+       (disambiguates concurrent parent/subdirectory sessions and ``cd sub``).
+    2. Directory lookup across ``target_dir`` and ancestor directories up to
+       the inferred repository/project root (via ``~/.claude/history.jsonl``
+       and ``~/.claude/projects/<encoded>/*.jsonl``), preferring the session
+       with the freshest prompt/transcript activity when timestamps exist and
+       falling back to the most specific matching directory otherwise.
+    """
+    target_dir = Path(project_root or os.getcwd()).expanduser().resolve()
+    repo_root = infer_project_root_from_path(target_dir)
+    if repo_root is not None:
+        repo_root = repo_root.resolve()
+
+    ancestor_match = _resolve_claude_session_from_ancestor_pid(target_dir, repo_root)
+    if ancestor_match:
+        return ancestor_match
+
+    candidate_dirs: list[Path] = [target_dir]
+    if repo_root is not None and repo_root != target_dir:
+        if repo_root in target_dir.parents:
+            for parent in target_dir.parents:
+                candidate_dirs.append(parent)
+                if parent == repo_root:
+                    break
+        else:
+            candidate_dirs.append(repo_root)
+
+    history_path = Path.home() / ".claude" / "history.jsonl"
+    history_lines: list[str] = []
+    if history_path.is_file():
+        try:
+            history_lines = history_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            history_lines = []
+
+    found: list[tuple[int, str, int | None]] = []
+    for idx, directory in enumerate(candidate_dirs):
+        best = _best_claude_session_in_dir(directory, history_lines)
+        if best is not None:
+            found.append((idx, best[0], best[1]))
+
+    if not found:
+        return "none"
+    if len(found) == 1:
+        return found[0][1]
+    if all(activity_ns is not None for _, _, activity_ns in found):
+        best_match = max(found, key=lambda item: (item[2] or 0, -item[0]))
+        return best_match[1]
+    return found[0][1]
 
 
 def resolve_codex_transcript_path(
@@ -2354,14 +2540,22 @@ def read_task_metadata(status_file: Path | None) -> dict[str, str]:
     return parse_bullet_metadata(block)
 
 
-def resolve_task_status_root(project_root: Path, *, caller_path: Path | None = None) -> Path:
-    filenames = ("AGENTS.md", "CLAUDE.md")
-    if caller_path:
-        inferred = infer_agent_from_script(caller_path)
-        if inferred == "claude":
-            filenames = ("CLAUDE.md", "AGENTS.md")
-        elif inferred == "codex":
-            filenames = ("AGENTS.md", "CLAUDE.md")
+def resolve_task_status_root(
+    project_root: Path,
+    *,
+    caller_path: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> Path:
+    default_agent = infer_agent_from_script(caller_path) if caller_path else "unknown"
+    effective_env = merged_env_with_botfiles_defaults(
+        dict(os.environ) if env is None else env,
+        caller_path=caller_path,
+    )
+    active_agent = resolve_agent_name(effective_env, default_agent=default_agent)
+    if active_agent == "claude":
+        filenames = ("CLAUDE.md", "AGENTS.md")
+    else:
+        filenames = ("AGENTS.md", "CLAUDE.md")
 
     for filename in filenames:
         path = project_root / filename
@@ -2457,12 +2651,16 @@ def resolve_task_status_state_path(*, caller_path: Path | None = None) -> Path |
 def infer_project_root_from_path(path: Path) -> Path | None:
     resolved = path.expanduser().resolve()
     start = resolved if resolved.is_dir() else resolved.parent
-    for candidate in [start] + list(start.parents):
+    ancestors = [start] + list(start.parents)
+    for candidate in ancestors:
         if (
             (candidate / "AGENTS.md").is_file()
             or (candidate / "CLAUDE.md").is_file()
             or (candidate / ".botrc").is_file()
         ):
+            return candidate
+    for candidate in ancestors:
+        if (candidate / ".git").exists():
             return candidate
     return None
 

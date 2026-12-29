@@ -30,6 +30,9 @@ Lower-level overrides:
 $continue-task --task-dir <task-dir>
 $continue-task --status-file <status-file>
 $continue-task --zellij-session <session-name>
+/continue-task --task-dir <task-dir>
+/continue-task --status-file <status-file>
+/continue-task --zellij-session <session-name>
 ```
 
 ## Commands
@@ -70,7 +73,7 @@ repeat with `--sync-github-issue`.
 6. Rename the calling session after adoption using the shared three-part format `<Tracker Human ID> · <2-4 word stable domain> · <current status>` (or `[no ticker] · <2-4 word stable domain> · <current status>` when no tracker exists). Preserve any existing leading ASCII-hyphen visual divider verbatim, add the default `--- ` prefix for any unprefixed orchestration, umbrella, or overall-management ticket likely to manage multiple sessions in the sidebar (unless a confirmed sibling in the active product already has a divider), and enforce `------- ZON-155` for `ZON-155`:
    - Inside Codex Desktop (`codex_app.set_thread_title` available): rename the calling thread without `threadId`. Do not edit Codex SQLite/JSONL state or ask for a UI refresh.
    - Inside Antigravity (`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CONVERSATION_ID` set): run `antigravity-conversation rename --title "<new title>"`.
-   - Otherwise inspect whether the active product supports native self-rename; if not, print a copy-pasteable title (plus `/rename <new title>` in Claude Code) or skip without editing internal session files. Use `$rename-current-session` for later status updates.
+   - Otherwise inspect whether the active product supports native self-rename; if not, print a copy-pasteable title (plus `/rename <new title>` in Claude Code) or skip without editing internal session files. Use `$rename-current-session` or `/rename-current-session` for later status updates.
 7. If the resolved task home lives in another repo, treat that workspace path as canonical before making code changes. Do not create a duplicate task folder unless the user explicitly wants a forked task history.
 8. After adoption, update the status file with a brief takeover note, refreshed current state, and the next planned step.
 9. If no tracked task home exists, fall back to `start-new-task` instead of fabricating resume context.

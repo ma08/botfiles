@@ -24,10 +24,10 @@ REQUIRED_MCPS = {
     "openaiDeveloperDocs",
     "zotero",
 }
-REQUIRED_PLUGINS = {
-    "sites@openai-bundled",
-    "visualize@openai-bundled",
-}
+REQUIRED_PLUGIN_GROUPS = (
+    ("sites", {"sites@openai-curated-remote", "sites@openai-bundled"}),
+    ("visualize", {"visualize@openai-bundled", "visualize@openai-curated-remote"}),
+)
 FORBIDDEN_PORTABLE_PREFIXES = {
     "apps",
     "desktop",
@@ -280,8 +280,12 @@ def main() -> int:
         for name, config in (user_data.get("plugins") or {}).items()
         if isinstance(config, dict) and config.get("enabled") is True
     }
-    for name in sorted(REQUIRED_PLUGINS - local_plugins):
-        errors.append(f"required local plugin state is missing: {name}")
+    for group_label, accepted_ids in REQUIRED_PLUGIN_GROUPS:
+        if not (local_plugins & accepted_ids):
+            errors.append(
+                f"required local plugin state is missing ({group_label}): "
+                + " or ".join(sorted(accepted_ids))
+            )
 
     if not system_config.is_symlink():
         errors.append("system config is not a symlink")
@@ -379,8 +383,12 @@ def main() -> int:
         and row.get("installed") is True
         and row.get("enabled") is True
     }
-    for name in sorted(REQUIRED_PLUGINS - installed_plugins):
-        errors.append(f"required plugin is not installed and enabled: {name}")
+    for group_label, accepted_ids in REQUIRED_PLUGIN_GROUPS:
+        if not (installed_plugins & accepted_ids):
+            errors.append(
+                f"required plugin is not installed and enabled ({group_label}): "
+                + " or ".join(sorted(accepted_ids))
+            )
 
     checks.update(
         {

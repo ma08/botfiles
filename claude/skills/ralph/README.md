@@ -31,10 +31,10 @@ cd staging
 ### 2. Copy templates
 
 ```bash
-cp ~/.claude/skills/ralph/templates/AGENT.md .
-cp ~/.claude/skills/ralph/templates/PROMPT.md .
-cp ~/.claude/skills/ralph/templates/fix_plan.md .
-cp ~/.claude/skills/ralph/templates/spec-template.md specs/
+cp ~/pro/botfiles/codex/skills/ralph/templates/AGENT.md .
+cp ~/pro/botfiles/codex/skills/ralph/templates/PROMPT.md .
+cp ~/pro/botfiles/codex/skills/ralph/templates/fix_plan.md .
+cp ~/pro/botfiles/codex/skills/ralph/templates/spec-template.md specs/
 ```
 
 ### 3. Write specs (the critical step)
@@ -121,13 +121,13 @@ mkdir -p orchestration/instructions/daily/2026-01-04/zoneye/backend/staging/spec
 
 ### 3. Copy to GPU VM
 ```bash
-scp -r staging/* ladduu-dev-ml-vm:/home/azureuser/pro/zone-analytics/
+scp -r staging/* research-gpu-01-ts:~/pro/zone-analytics/
 ```
 
 ### 4. User runs on target machine
 ```bash
-ssh ladduu-dev-ml-vm
-cd /home/azureuser/pro/zone-analytics
+ssh research-gpu-01-ts
+cd ~/pro/zone-analytics
 
 # Option A: Unattended loop script
 chmod +x run-ralph.sh

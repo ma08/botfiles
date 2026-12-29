@@ -4,7 +4,6 @@ description: >-
   Save current task status, plan, or bug report to the project's task-tracking
   folder. Reconciles machine/zellij/tracker metadata and optionally refreshes
   linked GitHub live-session compatibility blocks when context drifts.
-source: personal
 ---
 
 # Save Task Status
@@ -14,13 +13,14 @@ Update the current task status file and keep task metadata aligned with the acti
 ## Invocation
 
 ```text
+$save-task-status [task-slug]
 /save-task-status [task-slug]
 ```
 
 ## Shared Helper
 
 ```bash
-python ~/pro/botfiles/claude/skills/_shared/task_status/scripts/sync_task_metadata.py \
+python ~/pro/botfiles/codex/skills/_shared/task_status/scripts/sync_task_metadata.py \
   --status-file "<status-file>" \
   --tracker-url "<tracker-url-if-any>" \
   --github-issue-url "<github-issue-url-if-any>" \
@@ -30,11 +30,10 @@ python ~/pro/botfiles/claude/skills/_shared/task_status/scripts/sync_task_metada
 ## Process
 
 ### Step 1: Resolve Task Folder
-1. Check `CLAUDE.md` `task-status-root` override.
-2. Fall back to `AGENTS.md` override.
-3. Default to `context/daily/YYYY-MM-DD/<task-slug>/`.
-4. If the task is tracker-linked and a canonical task root is already known, update that canonical task folder instead of a same-session duplicate in the current repo.
-5. Update existing task folder when possible; do not create duplicates for resumed work.
+1. Check project `AGENTS.md` and `CLAUDE.md` for a `task-status-root` override (preferring the active harness file first if both specify different roots).
+2. Default to `context/daily/YYYY-MM-DD/<task-slug>/`.
+3. If the task is tracker-linked and a canonical task root is already known, update that canonical task folder instead of a same-session duplicate in the current repo.
+4. Update existing task folder when possible; do not create duplicates for resumed work.
 
 ### Step 2: Update Core Status Content
 - Refresh `Last Updated` (PST format).
@@ -48,7 +47,7 @@ python ~/pro/botfiles/claude/skills/_shared/task_status/scripts/sync_task_metada
 Run:
 
 ```bash
-python ~/pro/botfiles/claude/skills/_shared/task_status/scripts/sync_task_metadata.py \
+python ~/pro/botfiles/codex/skills/_shared/task_status/scripts/sync_task_metadata.py \
   --status-file "<abs-status-file-path>" \
   --tracker-url "<tracker-url-if-any>" \
   --github-issue-url "<github-issue-url-if-any>" \
@@ -133,7 +132,7 @@ The full tracker-aware contract lives in [`docs/task-status-tracker-contract.md`
 <!-- LIVE-SESSION:START -->
 ## Live Session
 
-_Written by <Claude Code|Codex|Antigravity> via the developer's authenticated GitHub account._
+_Written by <Codex|Claude Code|Antigravity> via the developer's authenticated GitHub account._
 
 - Machine: `machine-name`
 - Coding Agent: `codex|claude|antigravity|unknown`

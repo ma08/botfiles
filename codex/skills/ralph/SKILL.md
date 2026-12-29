@@ -1,7 +1,6 @@
 ---
-name: Ralph
+name: ralph
 description: Ralph Wiggum methodology for autonomous agentic development. Use when setting up a new Ralph task, preparing specs, or troubleshooting Ralph loops.
-source: personal
 ---
 
 # Ralph Wiggum Methodology
@@ -156,7 +155,7 @@ When Ralph goes wrong, add "signs" to PROMPT.md:
    orchestration/instructions/daily/YYYY-MM-DD/<project>/<task>/staging/
    ```
 
-2. **Copy templates** from `~/.codex/skills/ralph/templates/`
+2. **Copy templates** from `~/pro/botfiles/codex/skills/ralph/templates/`
 
 3. **Write specs through conversation**:
    - Describe the feature to Claude
@@ -230,7 +229,7 @@ orchestration/instructions/daily/YYYY-MM-DD/<project>/<task>/staging/
     └── feature.md
 ```
 
-Use templates from `~/.codex/skills/ralph/templates/` as starting point.
+Use templates from `~/pro/botfiles/codex/skills/ralph/templates/` as starting point.
 
 ### Step 3: Copy Staging to Target
 
@@ -244,7 +243,7 @@ cp -r staging/* /path/to/target/codebase/
 scp -r staging/* user@hostname:/path/to/target/codebase/
 
 # Example for GPU VM
-scp -r staging/* ladduu-dev-ml-vm:~/pro/zone-analytics/
+scp -r staging/* research-gpu-01-ts:~/pro/zone-analytics/
 ```
 
 ### Step 4: Provide Execution Command
@@ -290,7 +289,7 @@ When the user invokes this skill to create a Ralph task, determine which variant
 | "with claude code" / "with claude" / "using claude" | **Claude-only** script: `RUN_CMD` hardcoded, `./run-ralph.sh [max_iterations]` |
 | No preference / ambiguous | **Dual-engine** script: `./run-ralph.sh <codex\|claude> [max_iterations]` |
 
-**Dual-engine template** is at `~/.codex/skills/ralph/templates/run-ralph.sh`.
+**Dual-engine template** is at `~/pro/botfiles/codex/skills/ralph/templates/run-ralph.sh`.
 
 **Template variables to fill in:**
 - `{{TASK_NAME}}` - Human-readable task name (e.g., "ZonEye Backend Alerts")

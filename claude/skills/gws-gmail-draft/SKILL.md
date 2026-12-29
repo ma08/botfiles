@@ -23,7 +23,7 @@ If the intended mailbox is unclear, ask which alias to use before creating the d
 
 ## Workflow
 
-1. Read `../gws-shared/SKILL.md` and `../gws-account-switch/SKILL.md`.
+1. Read `../gws-shared/SKILL.md`.
 2. Confirm `~/.config/gws/accounts/<alias>.json` exists without printing it.
 3. For the `columbia` alias, default the visible From address to the accepted send-as identity `sourya.kakarla@columbia.edu`. Use `sk5057@columbia.edu` only when the user explicitly asks for it or the context specifically requires the primary mailbox identity.
 4. Prefer a body file for long or sensitive content so it is not exposed in process arguments.

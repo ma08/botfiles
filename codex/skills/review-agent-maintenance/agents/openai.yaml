@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review Agent Maintenance"
+  short_description: "Review sanitized agent maintenance findings"
+  default_prompt: "Use $review-agent-maintenance to produce a privacy-safe maintenance review packet."

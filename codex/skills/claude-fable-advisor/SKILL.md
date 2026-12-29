@@ -1,11 +1,11 @@
 ---
 name: claude-fable-advisor
-description: Use Anthropic Claude Fable 5 through Claude Code as a subscription-backed external advisor, reviewer, or planner for Codex work. Use when the user asks for Fable, Claude Fable, a Claude advisor/reviewer/planner, a second-model critique, hard planning review, architecture review, debugging strategy review, adversarial completion check, or an Oracle-like consultation that must avoid Bedrock, API keys, and other usage-based routes.
+description: Use Anthropic Claude Fable 5.2 (`claude-fable-5-2`) through Claude Code as a subscription-backed external advisor, reviewer, or planner for Codex work. Use when the user asks for Fable, Claude Fable, a Claude advisor/reviewer/planner, a second-model critique, hard planning review, architecture review, debugging strategy review, adversarial completion check, or an Oracle-like consultation that must avoid Bedrock, API keys, and other usage-based routes.
 ---
 
 # Claude Fable Advisor
 
-Use Claude Code to ask Fable 5 for an external opinion only after proving the
+Use Claude Code to ask Fable 5.2 (`claude-fable-5-2`) for an external opinion only after proving the
 Claude process is using first-party `claude.ai` subscription auth. Treat Fable's
 answer as advisory; verify it against local code, tests, docs, and user intent.
 
