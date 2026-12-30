@@ -92,6 +92,8 @@ def dispatch_send_message(claude_bin: str, exact_name: str, pointer: str, model:
         claude_bin, "-p",
         "--no-session-persistence",
         "--settings", '{"hooks":{}}',
+        "--permission-mode", "bypassPermissions",
+        "--allow-dangerously-skip-permissions",
         "--model", model,
         "--max-turns", "3",
         "--tools", "ListAgents,SendMessage",
@@ -100,7 +102,12 @@ def dispatch_send_message(claude_bin: str, exact_name: str, pointer: str, model:
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
     out = proc.stdout or ""
-    if proc.returncode == 0 and ('"success":true' in out.replace(" ", "") or "msg_id" in out):
+    compact = out.replace(" ", "")
+    if '"success":false' in compact or re.search(r"(?m)^\s*\[Cross-session delivery notice\]", out):
+        return False, f"held_or_refused: {out.strip()[:100]}"
+    if re.search(r"\b(was held|was refused|delivery refused)\b", out, re.I):
+        return False, f"held_or_refused: {out.strip()[:100]}"
+    if proc.returncode == 0 and ('"success":true' in compact or "msg_id" in out):
         return True, "sent"
     return False, (proc.stderr or out).strip()[:120] or f"rc={proc.returncode}"
 
@@ -155,6 +162,7 @@ def run_once(args: argparse.Namespace) -> int:
         ch = str(d["channel"])
         if d.get("expired"):
             _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Relay expired undelivered for {d['target_handle']} ({d.get('last_reason') or 'timeout'}).")
+            print(f"RELAY_CLAUDE_BLOCKER key={key} reason=expired", file=sys.stderr, flush=True)
             terminal.append(key)
             continue
         hits = match_sessions(slug, sessions)
@@ -164,17 +172,21 @@ def run_once(args: argparse.Namespace) -> int:
         if len(hits) > 1:
             names = "; ".join(f"{h.get('name', '?')} [{str(h.get('sessionId') or '')[:8]}]" for h in hits[:4])
             _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Ambiguous target {d['target_handle']} matched {len(hits)} live Claude sessions: {names}. Narrow the handle or archive duplicates.")
+            print(f"RELAY_CLAUDE_BLOCKER key={key} reason=ambiguous count={len(hits)}", file=sys.stderr, flush=True)
             terminal.append(key)
             continue
         target = hits[0]
         if not is_channel_allowed(ch, str(target.get("cwd") or "")):
             _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Blocked by channel quarantine policy ({ch} -> {d['target_handle']}).")
+            print(f"RELAY_CLAUDE_BLOCKER key={key} reason=quarantine channel={ch}", file=sys.stderr, flush=True)
             terminal.append(key)
             continue
         ok, detail = dispatch_send_message(args.claude_bin, str(target["name"]), str(d["pointer"]), args.model)
         if ok:
+            print(f"RELAY_CLAUDE_DELIVERED key={key} target={target['name']!r}", file=sys.stderr, flush=True)
             delivered.append(key)
         else:
+            print(f"RELAY_CLAUDE_DEFER key={key} reason={detail}", file=sys.stderr, flush=True)
             _ack(args.state_file, cursor=cursor, defer=[d], reason=detail)
     _ack(args.state_file, cursor=cursor, delivered=delivered, terminal=terminal)
     return 0
