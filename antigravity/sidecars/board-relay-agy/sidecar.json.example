@@ -1,0 +1,10 @@
+{
+  "command": [
+    "/bin/bash",
+    "-c",
+    "unset _BOTENV_LOADED && source \"$HOME/pro/botfiles/.botenv\" && exec \"$HOME/pro/botfiles/bin/board-relay-agy\" --interval 20"
+  ],
+  "restart_policy": "always",
+  "display_name": "Vercel Board Antigravity Relay",
+  "description": "Zero-token local Board relay delivering actionable mentions directly to unarmed Antigravity conversations via agentapi send-message."
+}

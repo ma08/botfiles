@@ -65,6 +65,11 @@ DEFAULT_PUSH_TTL = 86400
 DEFAULT_RELAY_PROFILE = "codex/desktop-relay"
 DEFAULT_RELAY_TTL = 2700
 MAX_DELIVERED_HISTORY = 500
+VALID_RELAY_HARNESSES = ("codex", "claude", "agy")
+DEFAULT_RELAY_MAX_AGE_SECONDS = 86400
+DEFAULT_RELAY_RETRY_TTL_SECONDS = 7200
+DEFAULT_RELAY_MAX_ATTEMPTS = 10
+RELAY_BACKOFF_SCHEDULE = (20, 40, 80, 180)
 HOSTED_CURSOR_RE = re.compile(r"\A(?:x1\.([0-9a-z]{6,12})\.(\d+)\.c1\.|y1\.([0-9a-z]{6,12})\.c1\.)")
 CODEX_HOST_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 SETTLED_MENTION_RE = re.compile(r"@\[([^\]+]+)\+([^\]]+)\]")
@@ -197,15 +202,21 @@ def validate_codex_host_id(value: str) -> str:
     return value
 
 
-def _is_dynamic_codex_handle(norm_handle: str, relay_handle: str) -> tuple[bool, str]:
+def _is_dynamic_handle(
+    norm_handle: str, relay_handle: str, harness: str = "codex"
+) -> tuple[bool, str]:
     parts = norm_handle.split("/")
     if (
         len(parts) >= 3
-        and parts[1].lower() == "codex"
+        and parts[1].lower() == harness.lower()
         and norm_handle.lower() != relay_handle.lower()
     ):
         return True, "/".join(parts[2:])
     return False, ""
+
+
+def _is_dynamic_codex_handle(norm_handle: str, relay_handle: str) -> tuple[bool, str]:
+    return _is_dynamic_handle(norm_handle, relay_handle, "codex")
 
 
 def default_relay_handle(caller_handle: str, env: dict[str, str] | None = None) -> str:
@@ -1699,6 +1710,28 @@ def _atomic_write_json(path_str: str, payload: dict[str, Any]) -> None:
         raise
 
 
+def _relay_state_lock(path_str: str):
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _ctx():
+        abs_path = os.path.abspath(path_str)
+        os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+        lock_path = f"{abs_path}.lock"
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    return _ctx()
+
+
 def _load_relay_state(path_str: str) -> dict[str, Any] | None:
     if not os.path.exists(path_str):
         return None
@@ -1707,38 +1740,55 @@ def _load_relay_state(path_str: str) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         raise ValueError("INVALID_RELAY_STATE: state file must be a JSON object.")
     delivered = data.get("delivered")
-    if not isinstance(delivered, list):
-        delivered = []
+    pending = data.get("pending")
     return {
         "cursor": str(data.get("cursor") or ""),
-        "delivered": [str(x) for x in delivered[-MAX_DELIVERED_HISTORY:]],
+        "delivered": [str(x) for x in delivered[-MAX_DELIVERED_HISTORY:]] if isinstance(delivered, list) else [],
+        "pending": pending if isinstance(pending, dict) else {},
     }
 
 
-def _message_mentions_route(
+def _extract_dynamic_mentions(
     msg: dict[str, Any],
     *,
-    handle: str,
-    profile: str,
+    owner_prefix: str,
+    harness: str,
     trusted_principals: set[str],
-) -> bool:
+    excluded_handles: set[str],
+) -> list[tuple[str, str]]:
     text = str(msg.get("text") or "")
     if not text:
-        return False
+        return []
+    h = harness.lower()
     prose = CODE_FENCE_RE.sub(lambda m: " " * len(m.group(0)), text)
     prose = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), prose)
-    pat = re.compile(
-        rf"(?<![A-Za-z0-9_@.-])@{re.escape(handle)}(?!:\S|[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9]))",
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(raw_slug: str) -> None:
+        slug = raw_slug.strip("/")
+        try:
+            norm = normalize_handle(f"{owner_prefix}/{h}/{slug}")
+        except ValueError:
+            return
+        key = norm.lower()
+        if key not in excluded_handles and key not in seen:
+            seen.add(key)
+            found.append((norm, norm.split("/", 2)[2]))
+
+    lit_pat = re.compile(
+        rf"(?<![A-Za-z0-9_@.-])@{re.escape(owner_prefix)}/{re.escape(h)}/([A-Za-z0-9][A-Za-z0-9_/-]*)"
+        r"(?!:\S|[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9]))",
         re.I,
     )
-    if pat.search(prose):
-        return True
-    for match in SETTLED_MENTION_RE.finditer(prose):
-        principal = match.group(1).strip()
-        prof = match.group(2).strip()
-        if prof.lower() == profile.lower() and principal in trusted_principals:
-            return True
-    return False
+    for m in lit_pat.finditer(prose):
+        _add(m.group(1))
+    prefix = f"{h}/"
+    for m in SETTLED_MENTION_RE.finditer(prose):
+        prof = m.group(2).strip()
+        if m.group(1).strip() in trusted_principals and prof.lower().startswith(prefix):
+            _add(prof[len(prefix) :])
+    return found
 
 
 def _extract_dynamic_codex_mentions(
@@ -1748,50 +1798,13 @@ def _extract_dynamic_codex_mentions(
     trusted_principals: set[str],
     excluded_handles: set[str],
 ) -> list[tuple[str, str]]:
-    text = str(msg.get("text") or "")
-    if not text:
-        return []
-    prose = CODE_FENCE_RE.sub(lambda m: " " * len(m.group(0)), text)
-    prose = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), prose)
-    found: list[tuple[str, str]] = []
-    seen: set[str] = set()
-
-    lit_pat = re.compile(
-        rf"(?<![A-Za-z0-9_@.-])@{re.escape(owner_prefix)}/codex/([A-Za-z0-9][A-Za-z0-9_/-]*)"
-        r"(?!:\S|[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9]))",
-        re.I,
+    return _extract_dynamic_mentions(
+        msg,
+        owner_prefix=owner_prefix,
+        harness="codex",
+        trusted_principals=trusted_principals,
+        excluded_handles=excluded_handles,
     )
-    for m in lit_pat.finditer(prose):
-        raw_slug = m.group(1).strip("/")
-        try:
-            norm = normalize_handle(f"{owner_prefix}/codex/{raw_slug}")
-        except ValueError:
-            continue
-        key = norm.lower()
-        if key in excluded_handles or key in seen:
-            continue
-        seen.add(key)
-        found.append((norm, norm.split("/", 2)[2]))
-
-    for m in SETTLED_MENTION_RE.finditer(prose):
-        principal = m.group(1).strip()
-        prof = m.group(2).strip()
-        if principal not in trusted_principals:
-            continue
-        if not prof.lower().startswith("codex/"):
-            continue
-        raw_slug = prof[len("codex/") :].strip("/")
-        try:
-            norm = normalize_handle(f"{owner_prefix}/codex/{raw_slug}")
-        except ValueError:
-            continue
-        key = norm.lower()
-        if key in excluded_handles or key in seen:
-            continue
-        seen.add(key)
-        found.append((norm, norm.split("/", 2)[2]))
-
-    return found
 
 
 def _load_all_trusted_routes(
@@ -1879,11 +1892,155 @@ def _load_all_trusted_routes(
     return resolved
 
 
+def _message_mentions_route(
+    msg: dict[str, Any],
+    *,
+    handle: str,
+    profile: str,
+    trusted_principals: set[str],
+) -> bool:
+    text = str(msg.get("text") or "")
+    if not text:
+        return False
+    prose = CODE_FENCE_RE.sub(lambda m: " " * len(m.group(0)), text)
+    prose = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), prose)
+    pat = re.compile(
+        rf"(?<![A-Za-z0-9_@.-])@{re.escape(handle)}(?!:\S|[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9]))",
+        re.I,
+    )
+    if pat.search(prose):
+        return True
+    return any(
+        m.group(2).strip().lower() == profile.lower() and m.group(1).strip() in trusted_principals
+        for m in SETTLED_MENTION_RE.finditer(prose)
+    )
+
+
+def _expand_thread_messages(
+    threads: list[Any],
+    *,
+    profile: str,
+    url_args: list[str],
+    vb_env: dict[str, str],
+) -> tuple[list[dict[str, Any]], bool]:
+    out: list[dict[str, Any]] = []
+    held = False
+    for item in threads:
+        if not isinstance(item, dict) or not isinstance(item.get("message"), dict):
+            continue
+        root = item["message"]
+        if int(item.get("replies") or 0) <= 0 or not root.get("id"):
+            out.append(root)
+            continue
+        t_proc = subprocess.run(
+            ["vb", "read", "--as", profile, *url_args, "--json", "--", str(root["id"])],
+            capture_output=True, text=True, env=vb_env, timeout=REGISTRY_TIMEOUT_SECONDS,
+        )
+        if t_proc.returncode != 0:
+            held = True
+            continue
+        try:
+            t_data = json.loads(t_proc.stdout)
+        except json.JSONDecodeError:
+            held = True
+            continue
+        if isinstance(t_data, dict):
+            if isinstance(t_data.get("message"), dict):
+                out.append(t_data["message"])
+            out.extend(rep for rep in (t_data.get("replies") or []) if isinstance(rep, dict))
+    return out, held
+
+
+def _build_relay_delivery(
+    msg: dict[str, Any],
+    *,
+    msg_id: str,
+    ch: str,
+    target_handle: str,
+    target_profile: str,
+    slug: str,
+    resolution: str,
+    thread_id: str | None,
+    host_id: str | None,
+    trusted_principals: set[str],
+) -> dict[str, Any] | None:
+    labels = msg.get("labels") if isinstance(msg.get("labels"), dict) else {}
+    raw_expect = str(labels.get("expect") or "").strip().lower()
+    if raw_expect == "fyi":
+        return None
+    author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
+    by = msg.get("by") if isinstance(msg.get("by"), dict) else {}
+    author_handle = str(author.get("handle") or "")
+    by_principal = by.get("principal")
+    if (
+        author.get("verified") is True
+        and by_principal in trusted_principals
+        and author_handle.lower() == target_handle.lower()
+    ):
+        return None
+    if by_principal in trusted_principals and str(by.get("profile") or "").lower() == target_profile.lower():
+        return None
+    expect_val = raw_expect if raw_expect in VALID_EXPECT else ("human" if not raw_expect else "unknown")
+    ref_val = str(labels.get("ref")) if labels.get("ref") else None
+    raw_from_prof = str(by.get("profile") or author.get("name") or "human")
+    try:
+        safe_from_prof = validate_profile(raw_from_prof)
+    except ValueError:
+        safe_from_prof = "human"
+    try:
+        pointer = build_pointer(channel=ch, msg_id=msg_id, expect=expect_val, profile=safe_from_prof, ref=ref_val)
+    except ValueError:
+        return None
+    return {
+        "resolution": resolution,
+        "msg_id": msg_id,
+        "channel": ch,
+        "target_handle": target_handle,
+        "lookup_query": slug,
+        "thread_id": thread_id,
+        "host_id": host_id,
+        "expect": expect_val,
+        "from_handle": sanitize_token(author_handle or safe_from_prof, 128),
+        "pointer": pointer,
+        "dedupe_key": f"{msg_id}:{target_handle.lower()}",
+    }
+
+
+def _msg_is_after_cursor(
+    msg: dict[str, Any],
+    *,
+    state_cursor: str,
+    state_hosted: tuple[int, int] | None,
+    max_age_sec: int,
+    now_ts: float,
+) -> tuple[bool, str]:
+    if msg.get("deleted") or msg.get("channel") == ROUTES_CHANNEL:
+        return False, ""
+    msg_id = str(msg.get("id") or "")
+    if not msg_id or not MSG_TARGET_RE.fullmatch(msg_id):
+        return False, ""
+    if state_cursor and msg_id.isdigit() and state_cursor.isdigit():
+        if int(msg_id) <= int(state_cursor):
+            return False, ""
+    created_epoch = parse_iso_utc(str(msg.get("createdAt") or ""))
+    if state_hosted is not None and created_epoch is not None and int(created_epoch * 1000) <= state_hosted[0]:
+        return False, ""
+    if max_age_sec > 0 and created_epoch is not None and (now_ts - created_epoch) > max_age_sec:
+        return False, ""
+    return True, msg_id
+
+
 def cmd_relay_poll(args: argparse.Namespace) -> int:
+    harness = (getattr(args, "harness", None) or "codex").lower()
+    channels_raw = getattr(args, "channels", None)
+    channel_allow = {c.strip() for c in channels_raw.split(",") if c.strip()} if channels_raw else None
+    max_age_sec = int(getattr(args, "max_age", 0) or 0)
     try:
         validate_profile(args.profile)
-        if args.ttl <= 0 or args.max_deliveries <= 0:
-            raise ValueError("INVALID_VALUE: --ttl and --max-deliveries must be > 0.")
+        if harness not in VALID_RELAY_HARNESSES:
+            raise ValueError(f"INVALID_VALUE: --harness must be one of {VALID_RELAY_HARNESSES}.")
+        if args.ttl <= 0 or args.max_deliveries <= 0 or max_age_sec < 0:
+            raise ValueError("INVALID_VALUE: --ttl/--max-deliveries must be > 0 and --max-age >= 0.")
         url_args, vb_env = resolve_vb_url_args_and_env(args.url)
         who = vb_whoami(args.profile, url_args, vb_env)
     except Exception as exc:
@@ -1917,467 +2074,267 @@ def cmd_relay_poll(args: argparse.Namespace) -> int:
         except Exception as exc:
             print(f"RELAY_HEARTBEAT_WARN: {exc}", file=sys.stderr)
 
-    try:
-        state = _load_relay_state(args.state_file)
-    except Exception as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-
-    if state is None:
+    with _relay_state_lock(args.state_file):
         try:
-            head_cursor = capture_head_cursor(None, args.profile, url_args, vb_env) or ""
+            state = _load_relay_state(args.state_file)
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+        if state is None:
+            try:
+                head_cursor = capture_head_cursor(None, args.profile, url_args, vb_env) or ""
+            except Exception as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+            _atomic_write_json(args.state_file, {"cursor": head_cursor, "delivered": [], "pending": {}})
+            print(json.dumps({
+                "status": "idle",
+                "initialized": True,
+                "cursor": head_cursor,
+                "relay_handle": relay_handle,
+                "deliveries": [],
+            }))
+            return 0
+
+        state_cursor = state["cursor"]
+        delivered_set = set(state["delivered"])
+        pending_map: dict[str, Any] = dict(state["pending"])
+        now_ts = time.time()
+        try:
+            trusted_routes = _load_all_trusted_routes(
+                args.profile, url_args, vb_env, trusted_principals=trusted_principals, now_ts=now_ts
+            )
         except Exception as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        _atomic_write_json(args.state_file, {"cursor": head_cursor, "delivered": []})
-        print(
-            json.dumps(
-                {
-                    "status": "idle",
-                    "initialized": True,
-                    "cursor": head_cursor,
-                    "relay_handle": relay_handle,
-                    "deliveries": [],
-                }
-            )
+
+        routes = (
+            [r for st, r in trusted_routes.values() if r["mode"] == "codex_desktop" and st == "relay_ready"]
+            if harness == "codex"
+            else []
         )
-        return 0
+        pinned_keys = {r["handle"].lower() for r in routes}
+        excluded_dynamic = {relay_handle.lower()} | {
+            k
+            for k, (st, r) in trusted_routes.items()
+            if (harness == "codex" and r["mode"] != "codex_desktop")
+            or r["status"] != "armed"
+            or st in ("disarmed", "manual_gui", "armed")
+        } | pinned_keys
 
-    state_cursor = state["cursor"]
-    delivered_set = set(state["delivered"])
-    now_ts = time.time()
-
-    try:
-        trusted_routes = _load_all_trusted_routes(
-            args.profile,
-            url_args,
-            vb_env,
-            trusted_principals=trusted_principals,
-            now_ts=now_ts,
-        )
-    except Exception as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-
-    routes = [
-        r
-        for st, r in trusted_routes.values()
-        if r["mode"] == "codex_desktop" and st == "relay_ready"
-    ]
-    pinned_keys = {r["handle"].lower() for r in routes}
-    excluded_dynamic = {relay_handle.lower()} | {
-        k
-        for k, (st, r) in trusted_routes.items()
-        if r["mode"] != "codex_desktop" or r["status"] != "armed" or st in ("disarmed", "manual_gui")
-    } | pinned_keys
-
-    all_deliveries: list[dict[str, Any]] = []
-    seen_keys: set[str] = set()
-    hold_cursor = False
-    route_cursors: list[str] = []
-    state_hosted = _parse_hosted_cursor(state_cursor) if state_cursor else None
-
-    for route in routes:
-        target_handle = route["handle"]
-        target_profile = route["profile"]
-        target_info = route["target"]
-        watched_channels = target_info.get("channels") or ["*"]
-        cmd = [
-            "vb",
-            "read",
-            "--as",
-            args.profile,
-            *url_args,
-            f"--mentions=@{target_handle}",
-            "-n",
-            "50",
-            "--json",
-        ]
-        if state_cursor:
-            cmd.append(f"--after={state_cursor}")
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, env=vb_env, timeout=REGISTRY_TIMEOUT_SECONDS
-        )
-        if proc.returncode != 0:
-            hold_cursor = True
-            info = parse_vb_error(proc.stdout, proc.stderr)
-            print(
-                f"RELAY_READ_WARN: handle={target_handle} {info['message'] or proc.returncode}",
-                file=sys.stderr,
-            )
-            continue
-        try:
-            data = json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            hold_cursor = True
-            continue
-        resp_cursor = str(data.get("cursor") or "") if isinstance(data, dict) else ""
-        threads = data.get("threads") if isinstance(data, dict) else []
-        if not isinstance(threads, list):
-            threads = []
-        if len(threads) >= 50:
-            hold_cursor = True
-        if resp_cursor:
-            route_cursors.append(resp_cursor)
-
-        for item in threads:
-            if not isinstance(item, dict) or not isinstance(item.get("message"), dict):
+        all_deliveries: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for key, entry in pending_map.items():
+            if key in delivered_set or not isinstance(entry, dict):
                 continue
-            root = item["message"]
-            replies_count = int(item.get("replies") or 0)
-            candidates = [root]
-            if replies_count > 0 and root.get("id"):
-                t_cmd = [
-                    "vb",
-                    "read",
-                    "--as",
-                    args.profile,
-                    *url_args,
-                    "--json",
-                    "--",
-                    str(root["id"]),
-                ]
-                t_proc = subprocess.run(
-                    t_cmd,
-                    capture_output=True,
-                    text=True,
-                    env=vb_env,
-                    timeout=REGISTRY_TIMEOUT_SECONDS,
+            delivery = entry.get("delivery")
+            if not isinstance(delivery, dict):
+                continue
+            if float(entry.get("next_retry_ts") or 0) <= now_ts:
+                item = dict(delivery)
+                item["attempts"] = int(entry.get("attempts") or 0)
+                item["expired"] = bool(
+                    (now_ts - float(entry.get("first_seen_ts") or now_ts)) >= DEFAULT_RELAY_RETRY_TTL_SECONDS
+                    or int(entry.get("attempts") or 0) >= DEFAULT_RELAY_MAX_ATTEMPTS
                 )
-                if t_proc.returncode != 0:
-                    hold_cursor = True
-                    continue
-                try:
-                    t_data = json.loads(t_proc.stdout)
-                except json.JSONDecodeError:
-                    hold_cursor = True
-                    continue
-                if isinstance(t_data, dict):
-                    candidates = []
-                    if isinstance(t_data.get("message"), dict):
-                        candidates.append(t_data["message"])
-                    for rep in t_data.get("replies") or []:
-                        if isinstance(rep, dict):
-                            candidates.append(rep)
+                item["last_reason"] = str(entry.get("last_reason") or "")
+                all_deliveries.append(item)
+                seen_keys.add(key)
 
-            for msg in candidates:
-                if msg.get("deleted") or msg.get("channel") == ROUTES_CHANNEL:
-                    continue
-                msg_id = str(msg.get("id") or "")
-                if not msg_id or not MSG_TARGET_RE.fullmatch(msg_id):
-                    continue
-                if state_cursor and msg_id.isdigit() and state_cursor.isdigit():
-                    if int(msg_id) <= int(state_cursor):
-                        continue
-                elif state_hosted is not None:
-                    created_epoch = parse_iso_utc(str(msg.get("createdAt") or ""))
-                    if created_epoch is not None and int(created_epoch * 1000) <= state_hosted[0]:
-                        continue
-                ch = str(msg.get("channel") or "general")
-                if "*" not in watched_channels and ch not in watched_channels:
-                    continue
-                labels = msg.get("labels") if isinstance(msg.get("labels"), dict) else {}
-                raw_expect = str(labels.get("expect") or "").strip().lower()
-                if raw_expect == "fyi":
-                    continue
-                author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
-                by = msg.get("by") if isinstance(msg.get("by"), dict) else {}
-                author_handle = str(author.get("handle") or "")
-                author_verified = author.get("verified") is True
-                by_principal = by.get("principal")
-                if (
-                    author_verified
-                    and by_principal in trusted_principals
-                    and author_handle.lower() == target_handle.lower()
-                ):
-                    continue
-                if (
-                    by_principal in trusted_principals
-                    and str(by.get("profile") or "").lower() == target_profile.lower()
-                ):
-                    continue
-                if not _message_mentions_route(
-                    msg,
-                    handle=target_handle,
-                    profile=target_profile,
-                    trusted_principals=trusted_principals,
-                ):
-                    continue
-                dedupe_key = f"{msg_id}:{target_handle.lower()}"
-                if dedupe_key in delivered_set or dedupe_key in seen_keys:
-                    continue
-                seen_keys.add(dedupe_key)
-                expect_val = (
-                    raw_expect
-                    if raw_expect in VALID_EXPECT
-                    else ("human" if not raw_expect else "unknown")
-                )
-                ref_val = str(labels.get("ref")) if labels.get("ref") else None
-                raw_from_prof = str(by.get("profile") or author.get("name") or "human")
-                try:
-                    safe_from_prof = validate_profile(raw_from_prof)
-                except ValueError:
-                    safe_from_prof = "human"
-                try:
-                    pointer = build_pointer(
-                        channel=ch,
-                        msg_id=msg_id,
-                        expect=expect_val,
-                        profile=safe_from_prof,
-                        ref=ref_val,
-                    )
-                except ValueError:
-                    continue
-                all_deliveries.append(
-                    {
-                        "resolution": "pinned",
-                        "msg_id": msg_id,
-                        "channel": ch,
-                        "target_handle": target_handle,
-                        "lookup_query": target_handle.split("/", 2)[2],
-                        "thread_id": target_info.get("codex_thread"),
-                        "host_id": target_info.get("codex_host_id") or "local",
-                        "expect": expect_val,
-                        "from_handle": sanitize_token(author_handle or safe_from_prof, 128),
-                        "pointer": pointer,
-                        "dedupe_key": dedupe_key,
-                    }
-                )
+        hold_cursor = False
+        route_cursors: list[str] = []
+        state_hosted = _parse_hosted_cursor(state_cursor) if state_cursor else None
 
-    # Zero-registration dynamic catch-all for @<owner>/codex/<slug> mentions across all channels.
-    if not args.registered_only:
-        owner_prefix = relay_handle.split("/", 1)[0]
-        dyn_cmd = ["vb", "read", "--as", args.profile, *url_args, "-n", "50", "--json"]
-        if state_cursor:
-            dyn_cmd.append(f"--after={state_cursor}")
-        dyn_proc = subprocess.run(
-            dyn_cmd, capture_output=True, text=True, env=vb_env, timeout=REGISTRY_TIMEOUT_SECONDS
-        )
-        if dyn_proc.returncode != 0:
-            hold_cursor = True
-            info = parse_vb_error(dyn_proc.stdout, dyn_proc.stderr)
-            print(
-                f"RELAY_READ_WARN: dynamic {info['message'] or dyn_proc.returncode}",
-                file=sys.stderr,
-            )
-        else:
+        def _scan(extra_args: list[str], label: str) -> list[dict[str, Any]] | None:
+            nonlocal hold_cursor
+            cmd = ["vb", "read", "--as", args.profile, *url_args, *extra_args, "-n", "50", "--json"]
+            if state_cursor:
+                cmd.append(f"--after={state_cursor}")
+            proc = subprocess.run(cmd, capture_output=True, text=True, env=vb_env, timeout=REGISTRY_TIMEOUT_SECONDS)
+            if proc.returncode != 0:
+                hold_cursor = True
+                info = parse_vb_error(proc.stdout, proc.stderr)
+                print(f"RELAY_READ_WARN: {label} {info['message'] or proc.returncode}", file=sys.stderr)
+                return None
             try:
-                dyn_data = json.loads(dyn_proc.stdout)
+                data = json.loads(proc.stdout)
             except json.JSONDecodeError:
                 hold_cursor = True
-                dyn_data = None
-            if isinstance(dyn_data, dict):
-                dyn_cursor = str(dyn_data.get("cursor") or "")
-                dyn_threads = dyn_data.get("threads") if isinstance(dyn_data.get("threads"), list) else []
-                if len(dyn_threads) >= 50:
-                    hold_cursor = True
-                if dyn_cursor:
-                    route_cursors.append(dyn_cursor)
-                for item in dyn_threads:
-                    if not isinstance(item, dict) or not isinstance(item.get("message"), dict):
+                return None
+            if not isinstance(data, dict):
+                return []
+            resp_cursor = str(data.get("cursor") or "")
+            threads = data.get("threads") if isinstance(data.get("threads"), list) else []
+            if len(threads) >= 50:
+                hold_cursor = True
+            if resp_cursor:
+                route_cursors.append(resp_cursor)
+            msgs, held = _expand_thread_messages(threads, profile=args.profile, url_args=url_args, vb_env=vb_env)
+            if held:
+                hold_cursor = True
+            return msgs
+
+        for route in routes:
+            target_handle = route["handle"]
+            target_profile = route["profile"]
+            target_info = route["target"]
+            watched_channels = target_info.get("channels") or ["*"]
+            msgs = _scan([f"--mentions=@{target_handle}"], f"handle={target_handle}")
+            for msg in msgs or []:
+                ok, msg_id = _msg_is_after_cursor(
+                    msg, state_cursor=state_cursor, state_hosted=state_hosted, max_age_sec=max_age_sec, now_ts=now_ts
+                )
+                if not ok:
+                    continue
+                ch = str(msg.get("channel") or "general")
+                if ("*" not in watched_channels and ch not in watched_channels) or (channel_allow and ch not in channel_allow):
+                    continue
+                if not _message_mentions_route(
+                    msg, handle=target_handle, profile=target_profile, trusted_principals=trusted_principals
+                ):
+                    continue
+                key = f"{msg_id}:{target_handle.lower()}"
+                if key in delivered_set or key in seen_keys:
+                    continue
+                built = _build_relay_delivery(
+                    msg, msg_id=msg_id, ch=ch, target_handle=target_handle, target_profile=target_profile,
+                    slug=target_handle.split("/", 2)[2], resolution="pinned",
+                    thread_id=target_info.get("codex_thread"), host_id=target_info.get("codex_host_id") or "local",
+                    trusted_principals=trusted_principals,
+                )
+                if built:
+                    seen_keys.add(key)
+                    all_deliveries.append(built)
+
+        if not args.registered_only:
+            owner_prefix = relay_handle.split("/", 1)[0]
+            msgs = _scan([], "dynamic")
+            for msg in msgs or []:
+                ok, msg_id = _msg_is_after_cursor(
+                    msg, state_cursor=state_cursor, state_hosted=state_hosted, max_age_sec=max_age_sec, now_ts=now_ts
+                )
+                if not ok:
+                    continue
+                ch = str(msg.get("channel") or "general")
+                if channel_allow and ch not in channel_allow:
+                    continue
+                for target_handle, slug in _extract_dynamic_mentions(
+                    msg, owner_prefix=owner_prefix, harness=harness,
+                    trusted_principals=trusted_principals, excluded_handles=excluded_dynamic,
+                ):
+                    key = f"{msg_id}:{target_handle.lower()}"
+                    if key in delivered_set or key in seen_keys:
                         continue
-                    root = item["message"]
-                    replies_count = int(item.get("replies") or 0)
-                    candidates = [root]
-                    if replies_count > 0 and root.get("id"):
-                        t_cmd = [
-                            "vb",
-                            "read",
-                            "--as",
-                            args.profile,
-                            *url_args,
-                            "--json",
-                            "--",
-                            str(root["id"]),
-                        ]
-                        t_proc = subprocess.run(
-                            t_cmd,
-                            capture_output=True,
-                            text=True,
-                            env=vb_env,
-                            timeout=REGISTRY_TIMEOUT_SECONDS,
-                        )
-                        if t_proc.returncode != 0:
-                            hold_cursor = True
-                            continue
-                        try:
-                            t_data = json.loads(t_proc.stdout)
-                        except json.JSONDecodeError:
-                            hold_cursor = True
-                            continue
-                        if isinstance(t_data, dict):
-                            candidates = []
-                            if isinstance(t_data.get("message"), dict):
-                                candidates.append(t_data["message"])
-                            for rep in t_data.get("replies") or []:
-                                if isinstance(rep, dict):
-                                    candidates.append(rep)
-                    for msg in candidates:
-                        if msg.get("deleted") or msg.get("channel") == ROUTES_CHANNEL:
-                            continue
-                        msg_id = str(msg.get("id") or "")
-                        if not msg_id or not MSG_TARGET_RE.fullmatch(msg_id):
-                            continue
-                        if state_cursor and msg_id.isdigit() and state_cursor.isdigit():
-                            if int(msg_id) <= int(state_cursor):
-                                continue
-                        elif state_hosted is not None:
-                            created_epoch = parse_iso_utc(str(msg.get("createdAt") or ""))
-                            if created_epoch is not None and int(created_epoch * 1000) <= state_hosted[0]:
-                                continue
-                        labels = msg.get("labels") if isinstance(msg.get("labels"), dict) else {}
-                        raw_expect = str(labels.get("expect") or "").strip().lower()
-                        if raw_expect == "fyi":
-                            continue
-                        dyn_targets = _extract_dynamic_codex_mentions(
-                            msg,
-                            owner_prefix=owner_prefix,
-                            trusted_principals=trusted_principals,
-                            excluded_handles=excluded_dynamic,
-                        )
-                        if not dyn_targets:
-                            continue
-                        author = msg.get("author") if isinstance(msg.get("author"), dict) else {}
-                        by = msg.get("by") if isinstance(msg.get("by"), dict) else {}
-                        author_handle = str(author.get("handle") or "")
-                        author_verified = author.get("verified") is True
-                        by_principal = by.get("principal")
-                        ch = str(msg.get("channel") or "general")
-                        expect_val = (
-                            raw_expect
-                            if raw_expect in VALID_EXPECT
-                            else ("human" if not raw_expect else "unknown")
-                        )
-                        ref_val = str(labels.get("ref")) if labels.get("ref") else None
-                        raw_from_prof = str(by.get("profile") or author.get("name") or "human")
-                        try:
-                            safe_from_prof = validate_profile(raw_from_prof)
-                        except ValueError:
-                            safe_from_prof = "human"
-                        for target_handle, slug in dyn_targets:
-                            target_profile = f"codex/{slug}"
-                            if (
-                                author_verified
-                                and by_principal in trusted_principals
-                                and author_handle.lower() == target_handle.lower()
-                            ):
-                                continue
-                            if (
-                                by_principal in trusted_principals
-                                and str(by.get("profile") or "").lower() == target_profile.lower()
-                            ):
-                                continue
-                            dedupe_key = f"{msg_id}:{target_handle.lower()}"
-                            if dedupe_key in delivered_set or dedupe_key in seen_keys:
-                                continue
-                            seen_keys.add(dedupe_key)
-                            try:
-                                pointer = build_pointer(
-                                    channel=ch,
-                                    msg_id=msg_id,
-                                    expect=expect_val,
-                                    profile=safe_from_prof,
-                                    ref=ref_val,
-                                )
-                            except ValueError:
-                                continue
-                            all_deliveries.append(
-                                {
-                                    "resolution": "dynamic",
-                                    "msg_id": msg_id,
-                                    "channel": ch,
-                                    "target_handle": target_handle,
-                                    "lookup_query": slug,
-                                    "thread_id": None,
-                                    "host_id": None,
-                                    "expect": expect_val,
-                                    "from_handle": sanitize_token(author_handle or safe_from_prof, 128),
-                                    "pointer": pointer,
-                                    "dedupe_key": dedupe_key,
-                                }
-                            )
+                    built = _build_relay_delivery(
+                        msg, msg_id=msg_id, ch=ch, target_handle=target_handle, target_profile=f"{harness}/{slug}",
+                        slug=slug, resolution="dynamic", thread_id=None, host_id=None,
+                        trusted_principals=trusted_principals,
+                    )
+                    if built:
+                        seen_keys.add(key)
+                        all_deliveries.append(built)
 
-    all_deliveries.sort(
-        key=lambda d: (0, int(d["msg_id"])) if d["msg_id"].isdigit() else (1, d["msg_id"])
-    )
-    truncated = len(all_deliveries) > args.max_deliveries
-    deliveries = all_deliveries[: args.max_deliveries]
+        all_deliveries.sort(key=lambda d: (0, int(d["msg_id"])) if d["msg_id"].isdigit() else (1, d["msg_id"]))
+        truncated = len(all_deliveries) > args.max_deliveries
+        deliveries = all_deliveries[: args.max_deliveries]
 
-    # Advance cursor conservatively using the MIN watermark across all routes so no route is skipped.
-    out_cursor = state_cursor
-    if not hold_cursor and route_cursors:
-        min_cursor = route_cursors[0]
-        for cand in route_cursors[1:]:
-            if _cursor_is_newer(min_cursor, cand):
-                min_cursor = cand
-        if _cursor_is_newer(min_cursor, state_cursor):
-            out_cursor = min_cursor
-    if truncated:
-        dropped = all_deliveries[args.max_deliveries :]
-        if all(d["msg_id"].isdigit() for d in dropped) and (not state_cursor or state_cursor.isdigit()):
-            min_dropped = min(int(d["msg_id"]) for d in dropped)
-            floor_id = int(state_cursor) if state_cursor.isdigit() else 0
-            out_cursor = str(max(floor_id, min_dropped - 1)) if min_dropped > 1 else state_cursor
-        else:
-            out_cursor = state_cursor
+        out_cursor = state_cursor
+        if not hold_cursor and route_cursors:
+            min_cursor = route_cursors[0]
+            for cand in route_cursors[1:]:
+                if _cursor_is_newer(min_cursor, cand):
+                    min_cursor = cand
+            if _cursor_is_newer(min_cursor, state_cursor):
+                out_cursor = min_cursor
+        if truncated:
+            dropped = all_deliveries[args.max_deliveries :]
+            if all(d["msg_id"].isdigit() for d in dropped) and (not state_cursor or state_cursor.isdigit()):
+                min_dropped = min(int(d["msg_id"]) for d in dropped)
+                floor_id = int(state_cursor) if state_cursor.isdigit() else 0
+                out_cursor = str(max(floor_id, min_dropped - 1)) if min_dropped > 1 else state_cursor
+            else:
+                out_cursor = state_cursor
 
-    if not deliveries:
-        _atomic_write_json(
-            args.state_file,
-            {"cursor": out_cursor, "delivered": state["delivered"]},
-        )
-        print(
-            json.dumps(
-                {
-                    "status": "idle",
-                    "cursor": out_cursor,
-                    "relay_handle": relay_handle,
-                    "deliveries": [],
-                }
+        if not deliveries:
+            _atomic_write_json(
+                args.state_file,
+                {"cursor": out_cursor, "delivered": state["delivered"], "pending": pending_map},
             )
-        )
+            print(json.dumps({
+                "status": "idle", "cursor": out_cursor, "relay_handle": relay_handle, "deliveries": [],
+            }))
+            return 0
+
+        print(json.dumps({
+            "status": "pending", "cursor": out_cursor, "relay_handle": relay_handle, "deliveries": deliveries,
+        }))
         return 0
 
-    print(
-        json.dumps(
-            {
-                "status": "pending",
-                "cursor": out_cursor,
-                "relay_handle": relay_handle,
-                "deliveries": deliveries,
-            }
-        )
-    )
-    return 0
+
+def _norm_dedupe_key(raw: str) -> str:
+    cleaned = raw.strip()
+    if ":" in cleaned:
+        mid, handle_part = cleaned.split(":", 1)
+        cleaned = f"{mid.strip()}:{handle_part.strip().lstrip('@').lower()}"
+    return cleaned
 
 
 def cmd_relay_ack(args: argparse.Namespace) -> int:
-    try:
-        state = _load_relay_state(args.state_file)
-    except Exception as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-    if state is None:
-        state = {"cursor": "", "delivered": []}
-    delivered = list(state["delivered"])
-    existing = set(delivered)
-    for key in args.delivered or []:
-        cleaned = key.strip()
-        if ":" in cleaned:
-            mid, handle_part = cleaned.split(":", 1)
-            cleaned = f"{mid.strip()}:{handle_part.strip().lstrip('@').lower()}"
-        if cleaned and cleaned not in existing:
-            delivered.append(cleaned)
-            existing.add(cleaned)
-    delivered = delivered[-MAX_DELIVERED_HISTORY:]
-    cursor = state["cursor"]
-    if args.cursor is not None:
-        cand_cursor = str(args.cursor).strip()
-        if cand_cursor and (not cursor or _cursor_is_newer(cand_cursor, cursor)):
-            cursor = cand_cursor
-    _atomic_write_json(args.state_file, {"cursor": cursor, "delivered": delivered})
-    print(f"RELAY_ACK_OK cursor={cursor} delivered_count={len(delivered)}")
-    return 0
+    with _relay_state_lock(args.state_file):
+        try:
+            state = _load_relay_state(args.state_file)
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if state is None:
+            state = {"cursor": "", "delivered": [], "pending": {}}
+        delivered = list(state["delivered"])
+        existing = set(delivered)
+        pending_map: dict[str, Any] = dict(state["pending"])
+        now_ts = time.time()
+
+        for key in (getattr(args, "delivered", None) or []) + (getattr(args, "terminal", None) or []):
+            cleaned = _norm_dedupe_key(key)
+            if not cleaned:
+                continue
+            pending_map.pop(cleaned, None)
+            if cleaned not in existing:
+                delivered.append(cleaned)
+                existing.add(cleaned)
+
+        defer_reason = sanitize_token(str(getattr(args, "reason", None) or "deferred"), 160)
+        for raw_json in getattr(args, "defer_json", None) or []:
+            try:
+                delivery = json.loads(raw_json)
+            except json.JSONDecodeError as exc:
+                print(f"INVALID_DEFER_JSON: {exc}", file=sys.stderr)
+                return 2
+            cleaned = _norm_dedupe_key(str(delivery.get("dedupe_key") or ""))
+            if not cleaned or cleaned in existing:
+                continue
+            prev = pending_map.get(cleaned) if isinstance(pending_map.get(cleaned), dict) else {}
+            attempts = int(prev.get("attempts") or 0) + 1
+            delay = RELAY_BACKOFF_SCHEDULE[min(attempts - 1, len(RELAY_BACKOFF_SCHEDULE) - 1)]
+            pending_map[cleaned] = {
+                "delivery": delivery,
+                "attempts": attempts,
+                "first_seen_ts": float(prev.get("first_seen_ts") or now_ts),
+                "next_retry_ts": now_ts + delay,
+                "last_reason": defer_reason,
+            }
+
+        delivered = delivered[-MAX_DELIVERED_HISTORY:]
+        cursor = state["cursor"]
+        if args.cursor is not None:
+            cand_cursor = str(args.cursor).strip()
+            if cand_cursor and (not cursor or _cursor_is_newer(cand_cursor, cursor)):
+                cursor = cand_cursor
+        _atomic_write_json(
+            args.state_file, {"cursor": cursor, "delivered": delivered, "pending": pending_map}
+        )
+        print(f"RELAY_ACK_OK cursor={cursor} delivered_count={len(delivered)} pending_count={len(pending_map)}")
+        return 0
 
 
 def _terminate_child(proc: subprocess.Popen[str] | None) -> None:
@@ -2969,16 +2926,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rp = sub.add_parser(
         "relay-poll",
-        help="Poll Board for actionable mentions targeting armed codex_desktop routes and refresh relay heartbeat.",
+        help="Poll Board for actionable mentions targeting a harness and refresh relay heartbeat.",
     )
     p_rp.add_argument("--as", dest="profile", default=DEFAULT_RELAY_PROFILE, help="Relay Board profile.")
     p_rp.add_argument("--state-file", required=True, help="Path to local JSON cursor/dedupe state file (0600).")
+    p_rp.add_argument("--harness", choices=VALID_RELAY_HARNESSES, default="codex", help="Target harness (default: codex).")
+    p_rp.add_argument("--channels", default=None, help="Optional comma-separated channel allowlist.")
+    p_rp.add_argument("--max-age", type=int, default=DEFAULT_RELAY_MAX_AGE_SECONDS, help="Cold-boot max message age in seconds (default: 86400; 0 disables).")
     p_rp.add_argument("--ttl", type=int, default=DEFAULT_RELAY_TTL, help="Relay heartbeat TTL in seconds (default: 2700).")
     p_rp.add_argument("--max-deliveries", type=int, default=20, help="Max deliveries returned per poll (default: 20).")
     p_rp.add_argument(
         "--registered-only",
         action="store_true",
-        help="Poll only explicitly registered codex_desktop routes (disable dynamic codex/* lookup).",
+        help="Poll only explicitly registered codex_desktop routes (disable dynamic lookup).",
     )
     p_rp.add_argument("--no-heartbeat", action="store_true", help="Skip updating relay heartbeat in routes.")
     p_rp.add_argument("--url", default=None, help="Board API URL override.")
@@ -2986,11 +2946,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ra = sub.add_parser(
         "relay-ack",
-        help="Persist delivered keys and cursor after codex_app.send_message_to_thread completes.",
+        help="Persist delivered/terminal keys, deferred retries, and cursor after relay dispatch.",
     )
     p_ra.add_argument("--state-file", required=True, help="Path to local JSON cursor/dedupe state file.")
     p_ra.add_argument("--cursor", default=None, help="Cursor to advance to after delivery.")
     p_ra.add_argument("--delivered", action="append", default=[], help="Delivered dedupe_key (<msg_id>:<handle>), repeatable.")
+    p_ra.add_argument("--terminal", action="append", default=[], help="Terminal (non-retriable) dedupe_key, repeatable.")
+    p_ra.add_argument("--defer-json", action="append", default=[], help="Delivery JSON object to retry with backoff, repeatable.")
+    p_ra.add_argument("--reason", default="deferred", help="Short reason recorded for --defer-json retries.")
     p_ra.set_defaults(func=cmd_relay_ack)
 
     return parser

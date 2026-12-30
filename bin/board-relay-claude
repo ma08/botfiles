@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Zero-token-idle Claude Code Desktop + CLI Board relay.
+
+Uses `claude agents --json` ($0 tokens, zero auth) to discover live Desktop and
+CLI sessions locally, resolves exact 1-match targets with word-bounded tokens,
+enforces optional asymmetric channel quarantine (via BOARD_QUARANTINE_CHANNELS),
+and invokes a jailed 1-shot `claude -p` (`ListAgents,SendMessage` only) strictly
+when exactly 1 local target matches.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+TICKET_TOKEN_RE = re.compile(r"^[a-z]{2,10}-\d+$", re.I)
+
+
+def _csv_set(env_name: str, default: str = "") -> set[str]:
+    return {x.strip().lower() for x in os.environ.get(env_name, default).split(",") if x.strip()}
+
+
+def tokenize_slug(slug: str) -> list[str]:
+    parts = [p.lower() for p in re.split(r"[/_]+", slug.strip()) if p]
+    tokens: list[str] = []
+    for p in parts:
+        if TICKET_TOKEN_RE.fullmatch(p):
+            tokens.append(p)
+        else:
+            tokens.extend(t for t in re.split(r"-+", p) if t)
+    merged: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if i + 1 < len(tokens) and tokens[i].isalpha() and 2 <= len(tokens[i]) <= 10 and tokens[i + 1].isdigit():
+            merged.append(f"{tokens[i]}-{tokens[i + 1]}")
+            i += 2
+        else:
+            merged.append(tokens[i])
+            i += 1
+    return merged
+
+
+def match_sessions(slug: str, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tokens = tokenize_slug(slug)
+    if not tokens:
+        return []
+    pats = [re.compile(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", re.I) for t in tokens]
+    return [
+        s for s in sessions
+        if str(s.get("name") or "") and all(p.search(str(s.get("name") or "")) for p in pats)
+    ]
+
+
+def is_channel_allowed(channel: str, cwd: str) -> bool:
+    ch = channel.strip().lower()
+    cwd_low = cwd.strip().lower()
+    quarantined = _csv_set("BOARD_QUARANTINE_CHANNELS")
+    hub_repos = _csv_set("BOARD_SHARED_HUB_REPOS", "personal_os")
+    if not quarantined:
+        return True
+    cwd_is_q = any(re.search(rf"(?:^|[/_-]){re.escape(q)}(?:$|[/_-])", cwd_low) for q in quarantined)
+    cwd_is_hub = any(re.search(rf"(?:^|[/_-]){re.escape(h)}(?:$|[/_-])", cwd_low) for h in hub_repos)
+    if cwd_is_q and ch not in quarantined:
+        return False
+    if ch in quarantined and cwd_low and not cwd_is_q and not cwd_is_hub:
+        return False
+    return True
+
+
+def list_claude_sessions(claude_bin: str) -> list[dict[str, Any]]:
+    proc = subprocess.run([claude_bin, "agents", "--json"], capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0:
+        raise RuntimeError(f"claude agents --json failed rc={proc.returncode}: {proc.stderr.strip()[:120]}")
+    data = json.loads(proc.stdout)
+    return data if isinstance(data, list) else []
+
+
+def dispatch_send_message(claude_bin: str, exact_name: str, pointer: str, model: str) -> tuple[bool, str]:
+    prompt = (
+        f"Call ListAgents, find the single peer whose exact name is {json.dumps(exact_name)}, "
+        f"and call SendMessage using its ref from ListAgents with content: {json.dumps(pointer)}. "
+        "Print only the exact SendMessage tool result JSON."
+    )
+    cmd = [
+        claude_bin, "-p",
+        "--no-session-persistence",
+        "--settings", '{"hooks":{}}',
+        "--model", model,
+        "--max-turns", "3",
+        "--tools", "ListAgents,SendMessage",
+        "--allowedTools", "ListAgents,SendMessage",
+        "--", prompt,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    out = proc.stdout or ""
+    if proc.returncode == 0 and ('"success":true' in out.replace(" ", "") or "msg_id" in out):
+        return True, "sent"
+    return False, (proc.stderr or out).strip()[:120] or f"rc={proc.returncode}"
+
+
+def _post_blocker_receipt(msg_id: str, dedupe_key: str, profile: str, text: str) -> None:
+    subprocess.run(
+        [
+            "vb", "post", msg_id, text,
+            "--as", profile,
+            "--label", "expect=blocker",
+            "--idempotency-key", f"relay-blocker:{dedupe_key}",
+        ],
+        capture_output=True, text=True, timeout=10,
+    )
+
+
+def _ack(state_file: str, *, cursor: str | None = None, delivered: list[str] | None = None,
+         terminal: list[str] | None = None, defer: list[dict[str, Any]] | None = None, reason: str = "") -> None:
+    cmd = ["board-wake", "relay-ack", "--state-file", state_file]
+    if cursor:
+        cmd += ["--cursor", cursor]
+    for k in delivered or []:
+        cmd += ["--delivered", k]
+    for k in terminal or []:
+        cmd += ["--terminal", k]
+    for d in defer or []:
+        cmd += ["--defer-json", json.dumps(d)]
+    if defer and reason:
+        cmd += ["--reason", reason]
+    subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+
+
+def run_once(args: argparse.Namespace) -> int:
+    poll_cmd = ["board-wake", "relay-poll", "--harness", "claude", "--as", args.profile, "--state-file", args.state_file]
+    if args.channels:
+        poll_cmd += ["--channels", args.channels]
+    proc = subprocess.run(poll_cmd, capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        print(f"RELAY_CLAUDE_POLL_ERR: {proc.stderr.strip()}", file=sys.stderr)
+        return 1
+    payload = json.loads(proc.stdout)
+    deliveries = payload.get("deliveries") or []
+    cursor = payload.get("cursor") or None
+    if not deliveries:
+        return 0
+    sessions = list_claude_sessions(args.claude_bin)
+    delivered: list[str] = []
+    terminal: list[str] = []
+    for d in deliveries:
+        key = str(d["dedupe_key"])
+        slug = str(d["lookup_query"])
+        ch = str(d["channel"])
+        if d.get("expired"):
+            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Relay expired undelivered for {d['target_handle']} ({d.get('last_reason') or 'timeout'}).")
+            terminal.append(key)
+            continue
+        hits = match_sessions(slug, sessions)
+        if len(hits) == 0:
+            delivered.append(key)
+            continue
+        if len(hits) > 1:
+            names = "; ".join(f"{h.get('name', '?')} [{str(h.get('sessionId') or '')[:8]}]" for h in hits[:4])
+            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Ambiguous target {d['target_handle']} matched {len(hits)} live Claude sessions: {names}. Narrow the handle or archive duplicates.")
+            terminal.append(key)
+            continue
+        target = hits[0]
+        if not is_channel_allowed(ch, str(target.get("cwd") or "")):
+            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Blocked by channel quarantine policy ({ch} -> {d['target_handle']}).")
+            terminal.append(key)
+            continue
+        ok, detail = dispatch_send_message(args.claude_bin, str(target["name"]), str(d["pointer"]), args.model)
+        if ok:
+            delivered.append(key)
+        else:
+            _ack(args.state_file, cursor=cursor, defer=[d], reason=detail)
+    _ack(args.state_file, cursor=cursor, delivered=delivered, terminal=terminal)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Zero-token-idle Claude Code Board relay.")
+    p.add_argument("--as", dest="profile", default="claude/desktop-relay")
+    p.add_argument("--state-file", default=str(Path.home() / ".cache/board-wake/claude-relay.json"))
+    p.add_argument("--channels", default=None)
+    p.add_argument("--claude-bin", default="claude")
+    p.add_argument("--model", default="haiku")
+    p.add_argument("--interval", type=int, default=20)
+    p.add_argument("--once", action="store_true")
+    args = p.parse_args(argv)
+    if args.once:
+        return run_once(args)
+    while True:
+        try:
+            run_once(args)
+        except Exception as exc:
+            print(f"RELAY_CLAUDE_ERR: {exc}", file=sys.stderr)
+        time.sleep(max(5, args.interval))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

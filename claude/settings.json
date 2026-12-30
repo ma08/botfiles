@@ -62,6 +62,7 @@
   },
   "alwaysThinkingEnabled": true,
   "effortLevel": "xhigh",
+  "crossSessionInbound": "accept",
   "advisorModel": "fable",
   "tui": "fullscreen",
   "autoMemoryEnabled": true,

@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Zero-token local Antigravity Board relay using ConversationService + agentapi.
+
+Polls `board-wake relay-poll --harness agy`, resolves exact unarchived local
+conversations with word-bounded token matching, enforces optional asymmetric
+channel quarantine (configured privately via BOARD_QUARANTINE_CHANNELS), and
+delivers body-free wake pointers via `agentapi send-message`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+TICKET_TOKEN_RE = re.compile(r"^[a-z]{2,10}-\d+$", re.I)
+
+
+def _csv_set(env_name: str, default: str = "") -> set[str]:
+    return {x.strip().lower() for x in os.environ.get(env_name, default).split(",") if x.strip()}
+
+
+def tokenize_slug(slug: str) -> list[str]:
+    parts = [p.lower() for p in re.split(r"[/_]+", slug.strip()) if p]
+    tokens: list[str] = []
+    for p in parts:
+        if TICKET_TOKEN_RE.fullmatch(p):
+            tokens.append(p)
+        else:
+            tokens.extend(t for t in re.split(r"-+", p) if t)
+    # Rejoin split ticket pairs like ['zon', '462'] when adjacent.
+    merged: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if i + 1 < len(tokens) and tokens[i].isalpha() and 2 <= len(tokens[i]) <= 10 and tokens[i + 1].isdigit():
+            merged.append(f"{tokens[i]}-{tokens[i + 1]}")
+            i += 2
+        else:
+            merged.append(tokens[i])
+            i += 1
+    return merged
+
+
+def match_conversations(slug: str, convs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    tokens = tokenize_slug(slug)
+    if not tokens:
+        return []
+    pats = [re.compile(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", re.I) for t in tokens]
+    matches: list[dict[str, Any]] = []
+    for c in convs:
+        ann = c.get("annotations") if isinstance(c.get("annotations"), dict) else {}
+        if ann.get("archived") is True:
+            continue
+        title = str(ann.get("title") or (c.get("state") or {}).get("summary") or "")
+        if title and all(p.search(title) for p in pats):
+            matches.append(c)
+    return matches
+
+
+def is_channel_allowed(channel: str, workspace_hint: str) -> bool:
+    ch = channel.strip().lower()
+    ws = workspace_hint.strip().lower()
+    quarantined = _csv_set("BOARD_QUARANTINE_CHANNELS")
+    hub_repos = _csv_set("BOARD_SHARED_HUB_REPOS", "personal_os")
+    if not quarantined:
+        return True
+    ws_is_q = any(re.search(rf"(?:^|[/_-]){re.escape(q)}(?:$|[/_-])", ws) for q in quarantined)
+    ws_is_hub = any(re.search(rf"(?:^|[/_-]){re.escape(h)}(?:$|[/_-])", ws) for h in hub_repos)
+    if ws_is_q and ch != ws and ch not in quarantined:
+        return False
+    if ch in quarantined and ws and not ws_is_q and not ws_is_hub:
+        return False
+    return True
+
+
+def list_conversations(ls_addr: str, csrf: str) -> list[dict[str, Any]]:
+    req = urllib.request.Request(
+        f"http://{ls_addr}/product.v1.ConversationService/ListConversations",
+        data=json.dumps({"pageSize": 100, "includeArchived": False}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data.get("conversations") if isinstance(data, dict) and isinstance(data.get("conversations"), list) else []
+
+
+def _post_blocker_receipt(msg_id: str, dedupe_key: str, profile: str, text: str) -> None:
+    subprocess.run(
+        [
+            "vb", "post", msg_id, text,
+            "--as", profile,
+            "--label", "expect=blocker",
+            "--idempotency-key", f"relay-blocker:{dedupe_key}",
+        ],
+        capture_output=True, text=True, timeout=10,
+    )
+
+
+def _ack(state_file: str, *, cursor: str | None = None, delivered: list[str] | None = None,
+         terminal: list[str] | None = None, defer: list[dict[str, Any]] | None = None, reason: str = "") -> None:
+    cmd = ["board-wake", "relay-ack", "--state-file", state_file]
+    if cursor:
+        cmd += ["--cursor", cursor]
+    for k in delivered or []:
+        cmd += ["--delivered", k]
+    for k in terminal or []:
+        cmd += ["--terminal", k]
+    for d in defer or []:
+        cmd += ["--defer-json", json.dumps(d)]
+    if defer and reason:
+        cmd += ["--reason", reason]
+    subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+
+
+def run_once(args: argparse.Namespace) -> int:
+    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not ls_addr or not csrf:
+        print("RELAY_AGY_SKIP: ANTIGRAVITY_LS_ADDRESS/CSRF_TOKEN not set", file=sys.stderr)
+        return 0
+    poll_cmd = ["board-wake", "relay-poll", "--harness", "agy", "--as", args.profile, "--state-file", args.state_file]
+    if args.channels:
+        poll_cmd += ["--channels", args.channels]
+    proc = subprocess.run(poll_cmd, capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        print(f"RELAY_AGY_POLL_ERR: {proc.stderr.strip()}", file=sys.stderr)
+        return 1
+    payload = json.loads(proc.stdout)
+    deliveries = payload.get("deliveries") or []
+    cursor = payload.get("cursor") or None
+    if not deliveries:
+        return 0
+    convs = list_conversations(ls_addr, csrf)
+    agentapi = args.agentapi or str(Path.home() / ".gemini/antigravity/bin/agentapi")
+    delivered: list[str] = []
+    terminal: list[str] = []
+    for d in deliveries:
+        key = str(d["dedupe_key"])
+        slug = str(d["lookup_query"])
+        ch = str(d["channel"])
+        if d.get("expired"):
+            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Relay expired undelivered for {d['target_handle']} ({d.get('last_reason') or 'timeout'}).")
+            terminal.append(key)
+            continue
+        hits = match_conversations(slug, convs)
+        if len(hits) == 0:
+            delivered.append(key)
+            continue
+        if len(hits) > 1:
+            names = "; ".join(f"{((h.get('annotations') or {}).get('title') or '?')} [{str(h.get('id') or '')[:8]}]" for h in hits[:4])
+            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Ambiguous target {d['target_handle']} matched {len(hits)} Antigravity chats: {names}. Narrow the handle or archive duplicates.")
+            terminal.append(key)
+            continue
+        conv = hits[0]
+        conv_id = str(conv.get("id") or "")
+        ws_hint = str((conv.get("metadata") or {}).get("projectId") or "")
+        if not is_channel_allowed(ch, ws_hint):
+            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Blocked by channel quarantine policy ({ch} -> {d['target_handle']}).")
+            terminal.append(key)
+            continue
+        run_state = str((conv.get("state") or {}).get("runState") or "")
+        if run_state == "RUN_STATE_RUNNING":
+            _ack(args.state_file, cursor=cursor, defer=[d], reason="run_state_running")
+            continue
+        send_cmd = [agentapi, "send-message", f"--title=Board {ch} #{d['msg_id']}", conv_id, str(d["pointer"])]
+        if args.as_user:
+            send_cmd.insert(2, "--as-user")
+        s_proc = subprocess.run(send_cmd, capture_output=True, text=True, timeout=20)
+        if s_proc.returncode == 0:
+            delivered.append(key)
+        else:
+            _ack(args.state_file, cursor=cursor, defer=[d], reason=(s_proc.stderr or s_proc.stdout).strip()[:120] or f"rc={s_proc.returncode}")
+    _ack(args.state_file, cursor=cursor, delivered=delivered, terminal=terminal)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Zero-token Antigravity Board relay.")
+    p.add_argument("--as", dest="profile", default="agy/desktop-relay")
+    p.add_argument("--state-file", default=str(Path.home() / ".cache/board-wake/agy-relay.json"))
+    p.add_argument("--channels", default=None)
+    p.add_argument("--agentapi", default=None)
+    p.add_argument("--as-user", action="store_true")
+    p.add_argument("--interval", type=int, default=20)
+    p.add_argument("--once", action="store_true")
+    args = p.parse_args(argv)
+    if args.once:
+        return run_once(args)
+    while True:
+        try:
+            run_once(args)
+        except Exception as exc:
+            print(f"RELAY_AGY_ERR: {exc}", file=sys.stderr)
+        time.sleep(max(5, args.interval))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

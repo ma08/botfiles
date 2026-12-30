@@ -1,0 +1,13 @@
+[Unit]
+Description=Zero-token-idle Claude Code Desktop and CLI Board relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash -c 'unset _BOTENV_LOADED && source %h/pro/botfiles/.botenv && exec %h/pro/botfiles/bin/board-relay-claude --interval 20'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
