@@ -1,8 +1,8 @@
 {
-  "command": [
-    "/bin/bash",
+  "command": "/bin/bash",
+  "args": [
     "-c",
-    "unset _BOTENV_LOADED && source \"$HOME/pro/botfiles/.botenv\" && exec \"$HOME/pro/botfiles/bin/board-relay-agy\" --interval 20"
+    "unset _BOTENV_LOADED && source \"$HOME/pro/botfiles/.botenv\" && exec \"$HOME/pro/botfiles/bin/board-relay-agy\" --interval 20 --as-user"
   ],
   "restart_policy": "always",
   "display_name": "Vercel Board Antigravity Relay",
