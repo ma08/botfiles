@@ -219,15 +219,59 @@ def _is_dynamic_codex_handle(norm_handle: str, relay_handle: str) -> tuple[bool,
     return _is_dynamic_handle(norm_handle, relay_handle, "codex")
 
 
-def default_relay_handle(caller_handle: str, env: dict[str, str] | None = None) -> str:
+def default_relay_handle(
+    caller_handle: str, env: dict[str, str] | None = None, harness: str = "codex"
+) -> str:
     source = os.environ if env is None else env
-    override = source.get("BOARD_CODEX_RELAY_HANDLE", "").strip()
-    if override:
-        return normalize_handle(override)
+    h = harness.lower()
+    if h == "codex":
+        override = source.get("BOARD_CODEX_RELAY_HANDLE", "").strip()
+        if override:
+            return normalize_handle(override)
     owner = caller_handle.strip().lstrip("@").split("/", 1)[0]
     if not owner:
         raise ValueError("INVALID_HANDLE: cannot derive relay handle from empty caller handle.")
-    return normalize_handle(f"{owner}/{DEFAULT_RELAY_PROFILE}")
+    return normalize_handle(f"{owner}/{h}/desktop-relay")
+
+
+def _try_dynamic_relay_fallback(
+    norm_handle: str,
+    profile: str,
+    url_args: list[str],
+    vb_env: dict[str, str],
+    who: dict[str, Any],
+    now: float,
+) -> dict[str, Any] | None:
+    for h in VALID_RELAY_HARNESSES:
+        relay_h = default_relay_handle(norm_handle, vb_env, harness=h)
+        is_dyn, slug = _is_dynamic_handle(norm_handle, relay_h, harness=h)
+        if not is_dyn:
+            continue
+        relay_res = resolve_route(
+            relay_h,
+            profile,
+            url_args,
+            vb_env,
+            whoami=who,
+            now_ts=now,
+            check_relay=False,
+        )
+        relay_route = relay_res.get("route") or {}
+        if relay_route.get("mode") == "relay" and relay_res.get("state") == "armed":
+            return {
+                "handle": norm_handle,
+                "state": "relay_dynamic",
+                "harness": h,
+                "route": None,
+                "age_sec": None,
+                "lookup_query": slug,
+                "relay": {
+                    "handle": relay_h,
+                    "age_sec": relay_res.get("age_sec"),
+                    "host": relay_route.get("host"),
+                },
+            }
+    return None
 
 
 def parse_duration_seconds(value: str) -> int:
@@ -929,32 +973,9 @@ def resolve_route(
 
     if not candidates:
         if check_relay:
-            relay_h = default_relay_handle(norm_handle, vb_env)
-            is_dyn, slug = _is_dynamic_codex_handle(norm_handle, relay_h)
-            if is_dyn:
-                relay_res = resolve_route(
-                    relay_h,
-                    profile,
-                    url_args,
-                    vb_env,
-                    whoami=who,
-                    now_ts=now,
-                    check_relay=False,
-                )
-                relay_route = relay_res.get("route") or {}
-                if relay_route.get("mode") == "relay" and relay_res.get("state") == "armed":
-                    return {
-                        "handle": norm_handle,
-                        "state": "relay_dynamic",
-                        "route": None,
-                        "age_sec": None,
-                        "lookup_query": slug,
-                        "relay": {
-                            "handle": relay_h,
-                            "age_sec": relay_res.get("age_sec"),
-                            "host": relay_route.get("host"),
-                        },
-                    }
+            dyn = _try_dynamic_relay_fallback(norm_handle, profile, url_args, vb_env, who, now)
+            if dyn is not None:
+                return dyn
         return {"handle": norm_handle, "state": "no_route", "route": None, "age_sec": None}
 
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -968,6 +989,10 @@ def resolve_route(
         state = "disarmed"
     elif age_sec > route["ttl_sec"]:
         state = "waiter_expired" if route["mode"] == "board_wait" else "route_expired"
+        if check_relay:
+            dyn = _try_dynamic_relay_fallback(norm_handle, profile, url_args, vb_env, who, now)
+            if dyn is not None:
+                return dyn
     elif route["mode"] in ("board_wait", "relay"):
         state = "armed"
     elif route["mode"] == "codex_desktop":
@@ -1464,8 +1489,10 @@ def cmd_post(args: argparse.Namespace) -> int:
         if state == "relay_dynamic":
             relay = resolved.get("relay") or {}
             slug = resolved.get("lookup_query") or target_handle.split("/", 2)[2]
+            dyn_h = resolved.get("harness") or target_handle.split("/", 2)[1].lower()
+            label = "codex_desktop_relay_dynamic" if dyn_h == "codex" else f"{dyn_h}_relay_dynamic"
             print(
-                f"WAKE_ROUTE: codex_desktop_relay_dynamic handle={target_handle} "
+                f"WAKE_ROUTE: {label} handle={target_handle} "
                 f"relay={relay.get('handle', '-')} relay_age={relay.get('age_sec', '-')}s "
                 f"lookup={slug}"
             )
@@ -2115,12 +2142,11 @@ def cmd_relay_poll(args: argparse.Namespace) -> int:
             else []
         )
         pinned_keys = {r["handle"].lower() for r in routes}
+        # Never exclude expired waiters/routes: live host relays take over automatically.
         excluded_dynamic = {relay_handle.lower()} | {
             k
-            for k, (st, r) in trusted_routes.items()
-            if (harness == "codex" and r["mode"] != "codex_desktop")
-            or r["status"] != "armed"
-            or st in ("disarmed", "manual_gui", "armed")
+            for k, (st, _r) in trusted_routes.items()
+            if st in ("armed", "push_ready", "manual_gui", "disarmed")
         } | pinned_keys
 
         all_deliveries: list[dict[str, Any]] = []
@@ -2166,8 +2192,6 @@ def cmd_relay_poll(args: argparse.Namespace) -> int:
                 return []
             resp_cursor = str(data.get("cursor") or "")
             threads = data.get("threads") if isinstance(data.get("threads"), list) else []
-            if len(threads) >= 50:
-                hold_cursor = True
             if resp_cursor:
                 route_cursors.append(resp_cursor)
             msgs, held = _expand_thread_messages(threads, profile=args.profile, url_args=url_args, vb_env=vb_env)

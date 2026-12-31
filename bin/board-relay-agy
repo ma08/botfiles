@@ -23,10 +23,6 @@ from typing import Any
 TICKET_TOKEN_RE = re.compile(r"^[a-z]{2,10}-\d+$", re.I)
 
 
-def _csv_set(env_name: str, default: str = "") -> set[str]:
-    return {x.strip().lower() for x in os.environ.get(env_name, default).split(",") if x.strip()}
-
-
 def tokenize_slug(slug: str) -> list[str]:
     parts = [p.lower() for p in re.split(r"[/_]+", slug.strip()) if p]
     tokens: list[str] = []
@@ -62,22 +58,6 @@ def match_conversations(slug: str, convs: list[dict[str, Any]]) -> list[dict[str
         if title and all(p.search(title) for p in pats):
             matches.append(c)
     return matches
-
-
-def is_channel_allowed(channel: str, workspace_hint: str) -> bool:
-    ch = channel.strip().lower()
-    ws = workspace_hint.strip().lower()
-    quarantined = _csv_set("BOARD_QUARANTINE_CHANNELS")
-    hub_repos = _csv_set("BOARD_SHARED_HUB_REPOS", "personal_os")
-    if not quarantined:
-        return True
-    ws_is_q = any(re.search(rf"(?:^|[/_-]){re.escape(q)}(?:$|[/_-])", ws) for q in quarantined)
-    ws_is_hub = any(re.search(rf"(?:^|[/_-]){re.escape(h)}(?:$|[/_-])", ws) for h in hub_repos)
-    if ws_is_q and ch != ws and ch not in quarantined:
-        return False
-    if ch in quarantined and ws and not ws_is_q and not ws_is_hub:
-        return False
-    return True
 
 
 def list_conversations(ls_addr: str, csrf: str) -> list[dict[str, Any]]:
@@ -146,12 +126,14 @@ def run_once(args: argparse.Namespace) -> int:
     agentapi = args.agentapi or str(Path.home() / ".gemini/antigravity/bin/agentapi")
     delivered: list[str] = []
     terminal: list[str] = []
+    deferred: list[tuple[dict[str, Any], str]] = []
     for d in deliveries:
         key = str(d["dedupe_key"])
         slug = str(d["lookup_query"])
         ch = str(d["channel"])
         if d.get("expired"):
             _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Relay expired undelivered for {d['target_handle']} ({d.get('last_reason') or 'timeout'}).")
+            print(f"RELAY_AGY_BLOCKER key={key} reason=expired", file=sys.stderr, flush=True)
             terminal.append(key)
             continue
         hits = match_conversations(slug, convs)
@@ -161,18 +143,15 @@ def run_once(args: argparse.Namespace) -> int:
         if len(hits) > 1:
             names = "; ".join(f"{((h.get('annotations') or {}).get('title') or '?')} [{str(h.get('id') or '')[:8]}]" for h in hits[:4])
             _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Ambiguous target {d['target_handle']} matched {len(hits)} Antigravity chats: {names}. Narrow the handle or archive duplicates.")
+            print(f"RELAY_AGY_BLOCKER key={key} reason=ambiguous count={len(hits)}", file=sys.stderr, flush=True)
             terminal.append(key)
             continue
         conv = hits[0]
         conv_id = str(conv.get("id") or "")
-        ws_hint = str((conv.get("metadata") or {}).get("projectId") or "")
-        if not is_channel_allowed(ch, ws_hint):
-            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Blocked by channel quarantine policy ({ch} -> {d['target_handle']}).")
-            terminal.append(key)
-            continue
         run_state = str((conv.get("state") or {}).get("runState") or "")
         if run_state == "RUN_STATE_RUNNING":
-            _ack(args.state_file, cursor=cursor, defer=[d], reason="run_state_running")
+            print(f"RELAY_AGY_DEFER key={key} reason=run_state_running", file=sys.stderr, flush=True)
+            deferred.append((d, "run_state_running"))
             continue
         if args.as_user:
             send_cmd = [agentapi, "send-message", "--as-user", conv_id, str(d["pointer"])]
@@ -180,9 +159,15 @@ def run_once(args: argparse.Namespace) -> int:
             send_cmd = [agentapi, "send-message", f"--title=Board {ch} #{d['msg_id']}", conv_id, str(d["pointer"])]
         s_proc = subprocess.run(send_cmd, capture_output=True, text=True, timeout=20)
         if s_proc.returncode == 0:
+            title = (conv.get("annotations") or {}).get("title") or conv_id[:8]
+            print(f"RELAY_AGY_DELIVERED key={key} target={title!r}", file=sys.stderr, flush=True)
             delivered.append(key)
         else:
-            _ack(args.state_file, cursor=cursor, defer=[d], reason=(s_proc.stderr or s_proc.stdout).strip()[:120] or f"rc={s_proc.returncode}")
+            reason = (s_proc.stderr or s_proc.stdout).strip()[:120] or f"rc={s_proc.returncode}"
+            print(f"RELAY_AGY_DEFER key={key} reason={reason}", file=sys.stderr, flush=True)
+            deferred.append((d, reason))
+    for d, reason in deferred:
+        _ack(args.state_file, defer=[d], reason=reason)
     _ack(args.state_file, cursor=cursor, delivered=delivered, terminal=terminal)
     return 0
 

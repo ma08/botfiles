@@ -23,10 +23,6 @@ from typing import Any
 TICKET_TOKEN_RE = re.compile(r"^[a-z]{2,10}-\d+$", re.I)
 
 
-def _csv_set(env_name: str, default: str = "") -> set[str]:
-    return {x.strip().lower() for x in os.environ.get(env_name, default).split(",") if x.strip()}
-
-
 def tokenize_slug(slug: str) -> list[str]:
     parts = [p.lower() for p in re.split(r"[/_]+", slug.strip()) if p]
     tokens: list[str] = []
@@ -56,22 +52,6 @@ def match_sessions(slug: str, sessions: list[dict[str, Any]]) -> list[dict[str, 
         s for s in sessions
         if str(s.get("name") or "") and all(p.search(str(s.get("name") or "")) for p in pats)
     ]
-
-
-def is_channel_allowed(channel: str, cwd: str) -> bool:
-    ch = channel.strip().lower()
-    cwd_low = cwd.strip().lower()
-    quarantined = _csv_set("BOARD_QUARANTINE_CHANNELS")
-    hub_repos = _csv_set("BOARD_SHARED_HUB_REPOS", "personal_os")
-    if not quarantined:
-        return True
-    cwd_is_q = any(re.search(rf"(?:^|[/_-]){re.escape(q)}(?:$|[/_-])", cwd_low) for q in quarantined)
-    cwd_is_hub = any(re.search(rf"(?:^|[/_-]){re.escape(h)}(?:$|[/_-])", cwd_low) for h in hub_repos)
-    if cwd_is_q and ch not in quarantined:
-        return False
-    if ch in quarantined and cwd_low and not cwd_is_q and not cwd_is_hub:
-        return False
-    return True
 
 
 def list_claude_sessions(claude_bin: str) -> list[dict[str, Any]]:
@@ -156,10 +136,10 @@ def run_once(args: argparse.Namespace) -> int:
     sessions = list_claude_sessions(args.claude_bin)
     delivered: list[str] = []
     terminal: list[str] = []
+    deferred: list[tuple[dict[str, Any], str]] = []
     for d in deliveries:
         key = str(d["dedupe_key"])
         slug = str(d["lookup_query"])
-        ch = str(d["channel"])
         if d.get("expired"):
             _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Relay expired undelivered for {d['target_handle']} ({d.get('last_reason') or 'timeout'}).")
             print(f"RELAY_CLAUDE_BLOCKER key={key} reason=expired", file=sys.stderr, flush=True)
@@ -176,18 +156,15 @@ def run_once(args: argparse.Namespace) -> int:
             terminal.append(key)
             continue
         target = hits[0]
-        if not is_channel_allowed(ch, str(target.get("cwd") or "")):
-            _post_blocker_receipt(str(d["msg_id"]), key, args.profile, f"Blocked by channel quarantine policy ({ch} -> {d['target_handle']}).")
-            print(f"RELAY_CLAUDE_BLOCKER key={key} reason=quarantine channel={ch}", file=sys.stderr, flush=True)
-            terminal.append(key)
-            continue
         ok, detail = dispatch_send_message(args.claude_bin, str(target["name"]), str(d["pointer"]), args.model)
         if ok:
             print(f"RELAY_CLAUDE_DELIVERED key={key} target={target['name']!r}", file=sys.stderr, flush=True)
             delivered.append(key)
         else:
             print(f"RELAY_CLAUDE_DEFER key={key} reason={detail}", file=sys.stderr, flush=True)
-            _ack(args.state_file, cursor=cursor, defer=[d], reason=detail)
+            deferred.append((d, detail))
+    for d, reason in deferred:
+        _ack(args.state_file, defer=[d], reason=reason)
     _ack(args.state_file, cursor=cursor, delivered=delivered, terminal=terminal)
     return 0
 
